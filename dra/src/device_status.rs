@@ -1,5 +1,6 @@
 //! Driver-owned `ResourceClaim.status.devices` publication.
 
+use k8s_openapi::Resource as _;
 use k8s_openapi::apimachinery::pkg::runtime;
 
 use k8s_device_plugin_dra_core::DeviceNameError;
@@ -406,9 +407,10 @@ impl ClaimDeviceStatusPublisher {
             // Use an optimistic-concurrency merge patch instead; the version check
             // protects the complete devices array from concurrent writers.
             // https://kubernetes.io/docs/reference/using-api/api-concepts/#updates-to-existing-resources
+            // The v1.36 ResourceClaim serializer always emits spec.
             let patch = json::json!({
-                "apiVersion": "resource.k8s.io/v1",
-                "kind": "ResourceClaim",
+                "apiVersion": resourcev1::ResourceClaim::API_VERSION,
+                "kind": resourcev1::ResourceClaim::KIND,
                 "metadata": {
                     "name": claim.name,
                     "uid": claim.uid,
@@ -665,11 +667,14 @@ mod tests {
                 .expect("collect patch body")
                 .to_bytes();
             let patch = json::from_slice::<json::Value>(&body).expect("decode patch");
+            assert_eq!(patch["apiVersion"], "resource.k8s.io/v1");
+            assert_eq!(patch["kind"], "ResourceClaim");
             // A merge patch must omit unrelated fields, rather than serialize
             // a full ResourceClaim with defaults or null values.
             assert!(patch.get("spec").is_none());
             assert!(patch["status"].get("allocation").is_none());
             assert!(patch["status"].get("reservedFor").is_none());
+            assert_eq!(patch["metadata"]["name"], "claim");
             assert_eq!(patch["metadata"]["uid"], "claim-uid");
             assert_eq!(patch["metadata"]["resourceVersion"], "1");
             assert_eq!(
