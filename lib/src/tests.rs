@@ -502,7 +502,10 @@ impl DeviceAllocator for AbortAwarePlugin {
         &self,
         device_ids: &[DeviceId],
     ) -> Result<ContainerAllocation, AllocationError> {
-        if device_ids.first().map(DeviceId::as_str) == Some(self.fail_on.as_str()) {
+        if device_ids
+            .first()
+            .is_some_and(|id| id.as_str() == self.fail_on)
+        {
             return Err(AllocationError::DeviceNotFound(
                 self.fail_on.parse().unwrap(),
             ));

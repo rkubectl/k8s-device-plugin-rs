@@ -82,10 +82,8 @@ impl PoolStatusClient {
         let metadata = created.metadata_mut();
         let name = metadata.name.take().filter(|name| !name.is_empty());
         let uid = metadata.uid.take().filter(|uid| !uid.is_empty());
-        match (name, uid) {
-            (Some(name), Some(uid)) => Ok(PoolStatusQuery { api, name, uid }),
-            _ => Err(PoolStatusError::MissingIdentity),
-        }
+        let (name, uid) = name.zip(uid).ok_or(PoolStatusError::MissingIdentity)?;
+        Ok(PoolStatusQuery { api, name, uid })
     }
 }
 
@@ -126,7 +124,7 @@ impl PoolStatusQuery {
         tokio::time::timeout(timeout, async {
             loop {
                 let current = self.api.get(&self.name).await?;
-                if current.metadata().uid.as_deref() != Some(self.uid.as_str()) {
+                if current.metadata().uid.as_ref() != Some(&self.uid) {
                     return Err(PoolStatusError::Replaced(self.name.clone()));
                 }
                 if let Some(status) = current.status {

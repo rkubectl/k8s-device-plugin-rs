@@ -165,7 +165,7 @@ async fn main() -> io::Result<()> {
     };
     let api = client.resource_claims(&claim_ref);
     let claim = api.get(&claim_ref.name).await.map_err(io::Error::other)?;
-    if claim.metadata().uid.as_deref() != Some(&claim_ref.uid) {
+    if claim.metadata().uid.as_ref() != Some(&claim_ref.uid) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "claim UID changed before reporting binding state",

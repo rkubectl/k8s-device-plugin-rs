@@ -96,7 +96,7 @@ impl ClaimPreparer for FakeClaimPreparer {
         claims
             .iter()
             .map(|resolved| {
-                let result = if self.fail_uid.as_deref() == Some(resolved.claim.uid.as_str()) {
+                let result = if self.fail_uid.as_ref() == Some(&resolved.claim.uid) {
                     Err(PrepareError::HookFailed("boom".to_string()))
                 } else {
                     Ok(resolved
@@ -120,7 +120,7 @@ impl ClaimPreparer for FakeClaimPreparer {
 
     async fn unprepare(&self, claim: &ClaimRef) -> Result<(), PrepareError> {
         self.unprepare_calls.fetch_add(1, Ordering::SeqCst);
-        if self.fail_uid.as_deref() == Some(claim.uid.as_str()) {
+        if self.fail_uid.as_ref() == Some(&claim.uid) {
             Err(PrepareError::HookFailed("boom".to_string()))
         } else {
             Ok(())
