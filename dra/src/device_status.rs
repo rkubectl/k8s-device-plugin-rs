@@ -295,10 +295,9 @@ impl ClaimDeviceStatusPublisher {
         }
         self.update_claim(claim, |resource_claim| {
             let mut devices = resource_claim
-                .status
-                .as_ref()
-                .and_then(|status| status.devices.clone())
-                .unwrap_or_default();
+                .device_statuses()
+                .unwrap_or_default()
+                .to_vec();
             let previous_len = devices.len();
             devices.retain(|status| {
                 status.driver != self.driver_name.as_str()
@@ -343,10 +342,9 @@ impl ClaimDeviceStatusPublisher {
             }
 
             let mut devices = resource_claim
-                .status
-                .as_ref()
-                .and_then(|status| status.devices.clone())
-                .unwrap_or_default();
+                .device_statuses()
+                .unwrap_or_default()
+                .to_vec();
             for desired_status in desired.values() {
                 if let Some(current) = devices.iter_mut().find(|current| {
                     current.driver == desired_status.driver
@@ -382,7 +380,8 @@ impl ClaimDeviceStatusPublisher {
                 .get(&claim.name)
                 .await
                 .map_err(ClaimDeviceStatusError::Kubernetes)?;
-            let found_uid = resource_claim.metadata.uid.as_deref().unwrap_or_default();
+            let metadata = resource_claim.metadata();
+            let found_uid = metadata.uid.as_deref().unwrap_or_default();
             if found_uid != claim.uid {
                 return Err(ClaimDeviceStatusError::ClaimIdentityMismatch {
                     namespace: claim.namespace.clone(),
@@ -394,8 +393,7 @@ impl ClaimDeviceStatusPublisher {
             let Some(devices) = update(&resource_claim)? else {
                 return Ok(ClaimDeviceStatusPublishOutcome::Unchanged);
             };
-            let resource_version = resource_claim
-                .metadata
+            let resource_version = metadata
                 .resource_version
                 .as_deref()
                 .filter(|version| !version.is_empty())
@@ -439,11 +437,7 @@ impl ClaimDeviceStatusPublisher {
         desired: &BTreeMap<ClaimDeviceStatusKey, resourcev1::AllocatedDeviceStatus>,
     ) -> BTreeMap<ClaimDeviceStatusKey, resourcev1::AllocatedDeviceStatus> {
         let mut merged = desired.clone();
-        for status in resource_claim
-            .status
-            .iter()
-            .flat_map(|status| status.devices.iter().flatten())
-        {
+        for status in resource_claim.device_statuses().unwrap_or_default() {
             if status.driver != self.driver_name.as_str() {
                 continue;
             }
@@ -498,13 +492,9 @@ impl ClaimDeviceStatusPublisher {
         desired: &BTreeMap<ClaimDeviceStatusKey, resourcev1::AllocatedDeviceStatus>,
     ) -> Result<(), ClaimDeviceStatusError> {
         let allocated = resource_claim
-            .status
-            .as_ref()
-            .and_then(|status| status.allocation.as_ref())
-            .and_then(|allocation| allocation.devices.as_ref())
-            .and_then(|devices| devices.results.as_ref())
-            .into_iter()
-            .flatten()
+            .allocation_results()
+            .unwrap_or_default()
+            .iter()
             .filter(|device| device.driver == self.driver_name.as_str())
             .map(|device| {
                 Ok(ClaimDeviceStatusKey {
@@ -544,11 +534,9 @@ impl ClaimDeviceStatusPublisher {
         desired: &BTreeMap<ClaimDeviceStatusKey, resourcev1::AllocatedDeviceStatus>,
     ) -> bool {
         let current = resource_claim
-            .status
-            .as_ref()
-            .and_then(|status| status.devices.as_ref())
-            .into_iter()
-            .flatten()
+            .device_statuses()
+            .unwrap_or_default()
+            .iter()
             .filter(|status| status.driver == self.driver_name.as_str())
             .filter_map(|status| {
                 Some((
@@ -612,7 +600,7 @@ mod tests {
                 "widget",
             )),
         );
-        claim.metadata.resource_version = Some("1".into());
+        claim.metadata_mut().resource_version = Some("1".into());
         let mut claim = json::to_value(claim).unwrap();
         claim["status"]["devices"] = status_devices;
         claim

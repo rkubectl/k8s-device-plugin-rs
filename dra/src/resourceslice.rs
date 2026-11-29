@@ -287,7 +287,7 @@ impl ResourceSlicePublisher {
                 slice.spec.driver == self.driver_name.as_str()
                     && slice.spec.node_name.as_deref() == Some(self.node_name.as_str())
             })
-            .filter_map(|slice| slice.metadata.name.clone().map(|name| (name, slice)))
+            .filter_map(|slice| slice.metadata().name.clone().map(|name| (name, slice)))
             .collect::<BTreeMap<_, _>>();
 
         let mut failed_pools = BTreeSet::new();
@@ -443,10 +443,10 @@ impl ResourceSlicePublisher {
                 // Keeping the generation means every normalized spec already matches.
                 Some(current)
                     if current.spec.pool.generation == generation
-                        && current.metadata.owner_references
-                            == desired.metadata.owner_references => {}
+                        && current.owner_references() == desired.owner_references() => {}
                 Some(mut current) => {
-                    current.metadata.owner_references = desired.metadata.owner_references;
+                    current.metadata_mut().owner_references =
+                        desired.metadata_mut().owner_references.take();
                     current.spec = desired.spec;
                     api.replace(&name, &pp, &current).await?;
                 }
@@ -499,16 +499,15 @@ impl ResourceSlicePublisher {
 async fn delete_stale_slice(
     api: &api::Api<resourcev1::ResourceSlice>,
     name: &str,
-    slice: resourcev1::ResourceSlice,
+    mut slice: resourcev1::ResourceSlice,
 ) -> kube::Result<()> {
+    let metadata = std::mem::take(slice.metadata_mut());
     let pool_name = &slice.spec.pool.name;
-    let uid = slice
-        .metadata
+    let uid = metadata
         .uid
         .filter(|uid| !uid.is_empty())
         .ok_or_else(|| invalid_pool_error(pool_name, "stale slice is missing a UID"))?;
-    let resource_version = slice
-        .metadata
+    let resource_version = metadata
         .resource_version
         .filter(|version| !version.is_empty())
         .ok_or_else(|| invalid_pool_error(pool_name, "stale slice is missing a resourceVersion"))?;

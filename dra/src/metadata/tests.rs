@@ -16,10 +16,9 @@ fn persisted_wire_matches_version_one_golden_bytes() {
     for template in [false, true] {
         let mut object = claim();
         if template {
-            object.metadata.annotations = Some(BTreeMap::from([(
-                POD_CLAIM_NAME.into(),
-                "pod-local".into(),
-            )]));
+            object
+                .annotations_mut()
+                .insert(POD_CLAIM_NAME.into(), "pod-local".into());
         }
         let plan = Plan::build(
             &runtime,
@@ -214,7 +213,7 @@ fn long_claim_subdomain_preserves_metadata_paths_and_journal() {
     for len in [63, 64, 253] {
         let name = "a".repeat(len);
         let mut object = claim();
-        object.metadata.name = Some(name.clone());
+        object.metadata_mut().name = Some(name.clone());
         let plan = Plan::build(&runtime, &object, vec![prepared("a", "widget-0")]).unwrap();
         let document = json::from_str::<json::Value>(&plan.documents["a"]).unwrap();
         assert_eq!(document["metadata"]["name"], name);
@@ -235,7 +234,7 @@ fn long_claim_subdomain_preserves_metadata_paths_and_journal() {
         format!("{}-", "a".repeat(63)),
     ] {
         let mut object = claim();
-        object.metadata.name = Some(invalid);
+        object.metadata_mut().name = Some(invalid);
         assert!(Plan::build(&runtime, &object, vec![prepared("a", "widget-0")]).is_err());
     }
     assert!(attribute_key(&format!("{}/x", "a".repeat(63))));
@@ -303,8 +302,9 @@ fn template_subrequest_paths_and_full_json_reference() {
     let tmp = camino_tempfile::tempdir().unwrap();
     let runtime = new_runtime(tmp.path());
     let mut claim = claim();
-    let spec: Option<&mut resourcev1::ResourceClaimSpec> = (&mut claim.spec).into();
-    spec.unwrap()
+    claim
+        .spec_mut()
+        .unwrap()
         .devices
         .as_mut()
         .unwrap()
@@ -319,24 +319,10 @@ fn template_subrequest_paths_and_full_json_reference() {
         }]),
         ..default()
     };
-    claim.metadata.annotations = Some(BTreeMap::from([(
-        POD_CLAIM_NAME.into(),
-        "pod-local".into(),
-    )]));
     claim
-        .status
-        .as_mut()
-        .unwrap()
-        .allocation
-        .as_mut()
-        .unwrap()
-        .devices
-        .as_mut()
-        .unwrap()
-        .results
-        .as_mut()
-        .unwrap()[0]
-        .request = "a/fast".into();
+        .annotations_mut()
+        .insert(POD_CLAIM_NAME.into(), "pod-local".into());
+    claim.allocation_results_mut().unwrap()[0].request = "a/fast".into();
     let plan = Plan::build(&runtime, &claim, vec![prepared("a/fast", "widget-0")]).unwrap();
     assert_eq!(plan.devices[0].request_names, vec!["a"]);
     let json = json::from_str::<json::Value>(&plan.documents["a"]).unwrap();
@@ -442,20 +428,7 @@ fn rejects_foreign_unallocated_conflicting_or_malformed_payloads() {
         .is_err()
     );
     let mut foreign = claim();
-    foreign
-        .status
-        .as_mut()
-        .unwrap()
-        .allocation
-        .as_mut()
-        .unwrap()
-        .devices
-        .as_mut()
-        .unwrap()
-        .results
-        .as_mut()
-        .unwrap()[0]
-        .driver = "foreign.example.com".into();
+    foreign.allocation_results_mut().unwrap()[0].driver = "foreign.example.com".into();
     assert!(Plan::build(&runtime, &foreign, vec![prepared("a", "widget-0")]).is_err());
 }
 #[test]
@@ -536,7 +509,7 @@ fn stale_uid_cleanup_preserves_replacement_and_foreign_files() {
     let old = plan(&runtime);
     runtime.persist(&old).unwrap();
     let mut replacement = claim();
-    replacement.metadata.uid = Some("new-uid".into());
+    replacement.metadata_mut().uid = Some("new-uid".into());
     let new = Plan::build(&runtime, &replacement, vec![prepared("a", "widget-0")]).unwrap();
     runtime.persist(&new).unwrap();
     let foreign = tmp
@@ -667,8 +640,9 @@ async fn rpc_batches_once_preserves_other_claims_and_retries_failed_cleanup() {
                 "two"
             };
             let mut object = claim();
-            object.metadata.name = Some(name.into());
-            object.metadata.uid = Some(name.into());
+            let metadata = object.metadata_mut();
+            metadata.name = Some(name.into());
+            metadata.uid = Some(name.into());
             send.send_response(
                 http::Response::builder()
                     .status(200)
@@ -865,20 +839,7 @@ fn broad_physical_entry_shared_by_requests_exposes_only_each_requests_metadata_i
     let tmp = camino_tempfile::tempdir().unwrap();
     let runtime = new_runtime(tmp.path());
     let mut object = claim();
-    object
-        .status
-        .as_mut()
-        .unwrap()
-        .allocation
-        .as_mut()
-        .unwrap()
-        .devices
-        .as_mut()
-        .unwrap()
-        .results
-        .as_mut()
-        .unwrap()[1]
-        .device = "widget-0".into();
+    object.allocation_results_mut().unwrap()[1].device = "widget-0".into();
     let mut physical = prepared("a", "widget-0");
     physical.device.request_names.clear();
     let plan = Plan::build(&runtime, &object, vec![physical]).unwrap();
@@ -946,14 +907,7 @@ fn absent_claim_spec_preserves_empty_semantics_and_rejects_allocations() {
         "allocation references an undeclared request"
     );
 
-    object
-        .status
-        .as_mut()
-        .unwrap()
-        .allocation
-        .as_mut()
-        .unwrap()
-        .devices = None;
+    object.allocation_mut().unwrap().devices = None;
     let plan = Plan::build(&runtime, &object, Vec::new()).unwrap();
     assert!(plan.devices.is_empty());
     assert!(plan.documents.is_empty());
@@ -965,16 +919,8 @@ fn zero_device_allocation_has_no_container_edits_and_cleans_its_journal() {
     let tmp = camino_tempfile::tempdir().unwrap();
     let runtime = new_runtime(tmp.path());
     let mut object = claim();
-    let spec: Option<&mut resourcev1::ResourceClaimSpec> = (&mut object.spec).into();
-    spec.unwrap().devices = None;
-    object
-        .status
-        .as_mut()
-        .unwrap()
-        .allocation
-        .as_mut()
-        .unwrap()
-        .devices = None;
+    object.spec_mut().unwrap().devices = None;
+    object.allocation_mut().unwrap().devices = None;
     // ClaimResolver has already checked allocation presence and UID. Optional
     // device/results fields have the same empty-list meaning as its projection.
     let plan = Plan::build(&runtime, &object, Vec::new()).unwrap();

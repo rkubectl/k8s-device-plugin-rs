@@ -92,10 +92,11 @@ fn owned_slice(
         pool_name,
         devices,
     );
-    slice.metadata.uid = Some(format!("uid-{name}"));
-    slice.metadata.resource_version = Some("7".into());
     slice.spec.pool.resource_slice_count = slice_count;
-    slice.metadata.owner_references = Some(vec![metav1::OwnerReference {
+    let metadata = slice.metadata_mut();
+    metadata.uid = Some(format!("uid-{name}"));
+    metadata.resource_version = Some("7".into());
+    metadata.owner_references = Some(vec![metav1::OwnerReference {
         api_version: "v1".into(),
         kind: "Node".into(),
         name: "node-0".into(),
@@ -1232,7 +1233,7 @@ async fn refuse_invalid_pool_and_unidentified_stale_slices_without_mutation() {
     let script = async {
         respond(&mut handle, 200, &node("node-0", "node-uid-0")).await;
         let mut stale = owned_slice("stale", 1, "removed", 1, vec![]);
-        stale.metadata.uid = None;
+        stale.metadata_mut().uid = None;
         respond(&mut handle, 200, &resource_slice_list(vec![stale])).await;
         assert!(
             tokio::time::timeout(Duration::from_millis(50), handle.next_request())

@@ -80,8 +80,9 @@ async fn reply_to_write(
     assert_eq!(request.method(), method);
     let bytes = request.into_body().collect().await.unwrap().to_bytes();
     let mut slice = json::from_slice::<resourcev1::ResourceSlice>(&bytes).unwrap();
-    slice.metadata.uid = Some(format!("uid-{}", slice.metadata.name.as_deref().unwrap()));
-    slice.metadata.resource_version = Some("8".into());
+    let metadata = slice.metadata_mut();
+    metadata.uid = Some(format!("uid-{}", metadata.name.as_deref().unwrap()));
+    metadata.resource_version = Some("8".into());
     send.send_response(http::Response::new(client::Body::from(
         json::to_vec(&slice).unwrap(),
     )));

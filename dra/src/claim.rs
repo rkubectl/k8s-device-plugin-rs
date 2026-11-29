@@ -116,7 +116,7 @@ impl ClaimResolver {
         // The UID is the authoritative identity per the wire protocol's own
         // doc comments -- a stale/reused name+namespace could otherwise
         // point at a different object than the one kubelet meant.
-        let found_uid = claim.metadata.uid.as_deref().unwrap_or_default();
+        let found_uid = claim.metadata().uid.as_deref().unwrap_or_default();
         if found_uid != claim_ref.uid {
             return Err(PrepareError::ResolutionFailed(format!(
                 "ResourceClaim {}/{} uid mismatch: expected {}, found {found_uid}",
@@ -125,9 +125,7 @@ impl ClaimResolver {
         }
 
         let allocation = claim
-            .status
-            .as_ref()
-            .and_then(|status| status.allocation.as_ref())
+            .allocation()
             .ok_or_else(|| PrepareError::ClaimNotAllocated(claim_ref.clone()))?;
 
         let local = allocation

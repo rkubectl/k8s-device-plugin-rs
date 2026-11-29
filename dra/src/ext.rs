@@ -33,3 +33,99 @@ impl KubeClientExt for kube::Client {
         api::Api::all(self.clone())
     }
 }
+
+/// Accesses a claim's spec and allocation state across Kubernetes schemas.
+pub trait ResourceClaimExt {
+    /// Borrows the existing spec. Kubernetes v1.36 always has a spec, while
+    /// v1.37 can omit it.
+    fn spec(&self) -> Option<&resourcev1::ResourceClaimSpec>;
+
+    /// Mutably borrows the existing spec, if present.
+    fn spec_mut(&mut self) -> Option<&mut resourcev1::ResourceClaimSpec>;
+
+    /// Borrows the scheduler's allocation, if present.
+    fn allocation(&self) -> Option<&resourcev1::AllocationResult>;
+
+    /// Mutably borrows the scheduler's allocation, if present.
+    fn allocation_mut(&mut self) -> Option<&mut resourcev1::AllocationResult>;
+
+    /// Borrows the scheduler's device allocation results. An absent results
+    /// field returns `None`, while an explicitly empty list returns `Some(&[])`.
+    fn allocation_results(&self) -> Option<&[resourcev1::DeviceRequestAllocationResult]>;
+
+    /// Mutably borrows the existing device allocation results, if present.
+    fn allocation_results_mut(
+        &mut self,
+    ) -> Option<&mut [resourcev1::DeviceRequestAllocationResult]>;
+
+    /// Borrows the device statuses reported by drivers, if present.
+    fn device_statuses(&self) -> Option<&[resourcev1::AllocatedDeviceStatus]>;
+}
+
+impl ResourceClaimExt for resourcev1::ResourceClaim {
+    fn spec(&self) -> Option<&resourcev1::ResourceClaimSpec> {
+        (&self.spec).into()
+    }
+
+    fn spec_mut(&mut self) -> Option<&mut resourcev1::ResourceClaimSpec> {
+        (&mut self.spec).into()
+    }
+
+    fn allocation(&self) -> Option<&resourcev1::AllocationResult> {
+        self.status.as_ref()?.allocation.as_ref()
+    }
+
+    fn allocation_mut(&mut self) -> Option<&mut resourcev1::AllocationResult> {
+        self.status.as_mut()?.allocation.as_mut()
+    }
+
+    fn allocation_results(&self) -> Option<&[resourcev1::DeviceRequestAllocationResult]> {
+        self.allocation()?.devices.as_ref()?.results.as_deref()
+    }
+
+    fn allocation_results_mut(
+        &mut self,
+    ) -> Option<&mut [resourcev1::DeviceRequestAllocationResult]> {
+        self.allocation_mut()?
+            .devices
+            .as_mut()?
+            .results
+            .as_deref_mut()
+    }
+
+    fn device_statuses(&self) -> Option<&[resourcev1::AllocatedDeviceStatus]> {
+        self.status.as_ref()?.devices.as_deref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allocation_results_distinguish_missing_and_empty_lists() {
+        let mut claim = resourcev1::ResourceClaim {
+            status: Some(resourcev1::ResourceClaimStatus {
+                allocation: Some(resourcev1::AllocationResult {
+                    devices: Some(resourcev1::DeviceAllocationResult::default()),
+                    ..default()
+                }),
+                ..default()
+            }),
+            ..default()
+        };
+        assert!(claim.allocation().is_some());
+        assert!(claim.allocation_results().is_none());
+        assert!(claim.allocation_results_mut().is_none());
+
+        claim
+            .allocation_mut()
+            .unwrap()
+            .devices
+            .as_mut()
+            .unwrap()
+            .results = Some(Vec::new());
+        assert!(matches!(claim.allocation_results(), Some([])));
+        assert!(matches!(claim.allocation_results_mut(), Some([])));
+    }
+}

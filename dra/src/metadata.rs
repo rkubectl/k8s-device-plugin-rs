@@ -208,9 +208,9 @@ impl Plan {
         prepared: Vec<PreparedDeviceWithMetadata>,
     ) -> io::Result<Self> {
         let identity = ClaimRef {
-            namespace: claim.metadata.namespace.clone().unwrap_or_default(),
-            name: claim.metadata.name.clone().unwrap_or_default(),
-            uid: claim.metadata.uid.clone().unwrap_or_default(),
+            namespace: claim.namespace().unwrap_or_default(),
+            name: claim.metadata().name.clone().unwrap_or_default(),
+            uid: claim.uid().unwrap_or_default(),
         };
         if !dns_subdomain(&identity.name, 253)
             || !label(&identity.namespace, 63)
@@ -218,17 +218,12 @@ impl Plan {
         {
             return Err(invalid("invalid metadata claim identity"));
         }
-        let annotation = claim
-            .metadata
-            .annotations
-            .as_ref()
-            .and_then(|a| a.get(POD_CLAIM_NAME));
+        let annotation = claim.annotations().get(POD_CLAIM_NAME);
         if annotation.is_some_and(|a| !label(a, 63)) {
             return Err(invalid("invalid pod claim name annotation"));
         }
-        // The generated spec is required in v1.36 and optional in v1.37.
-        let spec: Option<&resourcev1::ResourceClaimSpec> = (&claim.spec).into();
-        let requests = spec
+        let requests = claim
+            .spec()
             .and_then(|spec| spec.devices.as_ref())
             .and_then(|devices| devices.requests.as_deref())
             .unwrap_or_default();
@@ -239,13 +234,7 @@ impl Plan {
         if declared.iter().any(|r| !label(r, 63)) {
             return Err(invalid("invalid declared request name"));
         }
-        let allocations = claim
-            .status
-            .as_ref()
-            .and_then(|s| s.allocation.as_ref())
-            .and_then(|a| a.devices.as_ref())
-            .and_then(|a| a.results.as_deref())
-            .unwrap_or_default();
+        let allocations = claim.allocation_results().unwrap_or_default();
         let local = allocations
             .iter()
             .filter(|a| a.driver == runtime.driver.as_str())

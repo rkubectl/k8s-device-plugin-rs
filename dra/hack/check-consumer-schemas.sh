@@ -32,6 +32,7 @@ k8s-device-plugin-test = { path = $test_path, features = ["dra"] }
 EOF
 cat > "$check_dir/src/main.rs" <<'EOF'
 use k8s_openapi::api::resource::v1 as resourcev1;
+use k8s_device_plugin::dra::ResourceClaimExt as _;
 
 fn main() {
     let inventory = k8s_device_plugin::PoolInventory::new(vec![
@@ -56,6 +57,14 @@ fn main() {
         <kube::Client as k8s_device_plugin::dra::KubeClientExt>::resource_claims(&client, &claim);
     let _: kube::Api<resourcev1::ResourceClaim> =
         <kube::Client as k8s_device_plugin_dra::KubeClientExt>::resource_claims(&client, &claim);
+    let mut resource_claim = resourcev1::ResourceClaim::default();
+    let _ = resource_claim.spec();
+    let _ = resource_claim.spec_mut();
+    let _ = resource_claim.allocation();
+    let _ = resource_claim.allocation_mut();
+    let _ = resource_claim.allocation_results();
+    let _ = resource_claim.allocation_results_mut();
+    let _ = resource_claim.device_statuses();
     let _ = std::mem::size_of::<k8s_device_plugin::DraResourceHealthService>();
     let _ = std::mem::size_of::<k8s_device_plugin_dra_core::ResourceHealthReport>();
     let _ = std::mem::size_of::<k8s_device_plugin_dra::DraResourceHealthService>();

@@ -8,6 +8,7 @@ use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
+use k8s_openapi::Metadata as _;
 use k8s_openapi::api::resource::v1 as resourcev1;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1 as metav1;
 use k8s_openapi::jiff;
@@ -15,6 +16,7 @@ use k8s_openapi::jiff;
 use k8s_device_plugin_dra::ClaimDeviceStatus;
 use k8s_device_plugin_dra::ClaimDeviceStatusPublisher;
 use k8s_device_plugin_dra::KubeClientExt as _;
+use k8s_device_plugin_dra::ResourceClaimExt as _;
 use k8s_device_plugin_dra_core::ClaimRef;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,15 +49,9 @@ impl BindingState {
         driver: &str,
         now: &metav1::Time,
     ) -> io::Result<Vec<ClaimDeviceStatus>> {
-        let allocation = claim
-            .status
-            .as_ref()
-            .and_then(|status| status.allocation.as_ref())
-            .and_then(|allocation| allocation.devices.as_ref())
-            .and_then(|devices| devices.results.as_ref())
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, "claim has no device allocation")
-            })?;
+        let allocation = claim.allocation_results().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "claim has no device allocation")
+        })?;
         let mut reports = std::collections::BTreeMap::new();
         for device in allocation.iter().filter(|device| device.driver == driver) {
             if device.binding_conditions.as_ref().is_none_or(Vec::is_empty) {
@@ -74,16 +70,14 @@ impl BindingState {
             );
             let report = reports.entry(key).or_insert_with(|| {
                 let existing = claim
-                    .status
-                    .as_ref()
-                    .and_then(|status| status.devices.as_ref())
-                    .and_then(|statuses| {
-                        statuses.iter().find(|status| {
-                            status.driver == driver
-                                && status.pool == device.pool
-                                && status.device == device.device
-                                && status.share_id == device.share_id
-                        })
+                    .device_statuses()
+                    .unwrap_or_default()
+                    .iter()
+                    .find(|status| {
+                        status.driver == driver
+                            && status.pool == device.pool
+                            && status.device == device.device
+                            && status.share_id == device.share_id
                     });
                 let mut report = ClaimDeviceStatus::new(pool_name, device_name);
                 report.share_id.clone_from(&device.share_id);
@@ -114,7 +108,7 @@ impl BindingState {
                     let condition = metav1::Condition {
                         type_: name.clone(),
                         status: status.to_string(),
-                        observed_generation: claim.metadata.generation,
+                        observed_generation: claim.metadata().generation,
                         reason: format!("Validation{self:?}"),
                         message: "simulated attachment state from the validation controller"
                             .to_string(),
@@ -177,7 +171,7 @@ async fn main() -> io::Result<()> {
     };
     let api = client.resource_claims(&claim_ref);
     let claim = api.get(&claim_ref.name).await.map_err(io::Error::other)?;
-    if claim.metadata.uid.as_deref() != Some(&claim_ref.uid) {
+    if claim.metadata().uid.as_deref() != Some(&claim_ref.uid) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "claim UID changed before reporting binding state",

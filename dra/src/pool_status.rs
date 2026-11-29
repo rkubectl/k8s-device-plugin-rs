@@ -78,9 +78,10 @@ impl PoolStatusClient {
             status: None,
         };
         let pp = api::PostParams::default();
-        let created = api.create(&pp, &request).await?;
-        let name = created.metadata.name.filter(|name| !name.is_empty());
-        let uid = created.metadata.uid.filter(|uid| !uid.is_empty());
+        let mut created = api.create(&pp, &request).await?;
+        let metadata = created.metadata_mut();
+        let name = metadata.name.take().filter(|name| !name.is_empty());
+        let uid = metadata.uid.take().filter(|uid| !uid.is_empty());
         match (name, uid) {
             (Some(name), Some(uid)) => Ok(PoolStatusQuery { api, name, uid }),
             _ => Err(PoolStatusError::MissingIdentity),
@@ -125,7 +126,7 @@ impl PoolStatusQuery {
         tokio::time::timeout(timeout, async {
             loop {
                 let current = self.api.get(&self.name).await?;
-                if current.metadata.uid.as_deref() != Some(self.uid.as_str()) {
+                if current.metadata().uid.as_deref() != Some(self.uid.as_str()) {
                     return Err(PoolStatusError::Replaced(self.name.clone()));
                 }
                 if let Some(status) = current.status {
@@ -372,7 +373,7 @@ mod tests {
         let (client, mut handle) = mock_kube_client();
         let responder = tokio::spawn(async move {
             let mut replacement = request(Some(status("Complete")));
-            replacement.metadata.uid = Some("replacement-uid".into());
+            replacement.metadata_mut().uid = Some("replacement-uid".into());
             respond(&mut handle, 200, &replacement).await;
             let delete = respond(
                 &mut handle,
