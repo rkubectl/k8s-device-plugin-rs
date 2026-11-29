@@ -5,7 +5,6 @@
 use std::env;
 use std::io;
 use std::time::Duration;
-use std::time::SystemTime;
 
 use k8s_openapi::Metadata as _;
 use k8s_openapi::api::resource::v1 as resourcev1;
@@ -176,9 +175,7 @@ async fn main() -> io::Result<()> {
             "claim UID changed before reporting binding state",
         ));
     }
-    let now = jiff::Timestamp::try_from(SystemTime::now())
-        .map(metav1::Time::from)
-        .map_err(io::Error::other)?;
+    let now = metav1::Time::from(jiff::Timestamp::now());
     let statuses = state.statuses_for_claim(&claim, &driver, &now)?;
     let result = ClaimDeviceStatusPublisher::new(client, driver.parse().map_err(io::Error::other)?)
         .publish_fields(&claim_ref, statuses)
