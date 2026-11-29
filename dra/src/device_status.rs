@@ -443,10 +443,10 @@ impl ClaimDeviceStatusPublisher {
             if status.driver != self.driver_name.as_str() {
                 continue;
             }
-            let (Ok(pool_name), Ok(device_name)) = (
-                PoolName::try_from(status.pool.as_str()),
-                DeviceName::try_from(status.device.as_str()),
-            ) else {
+            let Ok(pool_name) = status.pool.parse() else {
+                continue;
+            };
+            let Ok(device_name) = status.device.parse() else {
                 continue;
             };
             let key = ClaimDeviceStatusKey {
@@ -500,9 +500,13 @@ impl ClaimDeviceStatusPublisher {
             .filter(|device| device.driver == self.driver_name.as_str())
             .map(|device| {
                 Ok(ClaimDeviceStatusKey {
-                    pool_name: PoolName::try_from(device.pool.as_str())
+                    pool_name: device
+                        .pool
+                        .parse()
                         .map_err(ClaimDeviceStatusError::InvalidPool)?,
-                    device_name: DeviceName::try_from(device.device.as_str())
+                    device_name: device
+                        .device
+                        .parse()
                         .map_err(ClaimDeviceStatusError::InvalidDevice)?,
                     share_id: device.share_id.clone(),
                 })
@@ -543,8 +547,8 @@ impl ClaimDeviceStatusPublisher {
             .filter_map(|status| {
                 Some((
                     ClaimDeviceStatusKey {
-                        pool_name: PoolName::try_from(status.pool.as_str()).ok()?,
-                        device_name: DeviceName::try_from(status.device.as_str()).ok()?,
+                        pool_name: status.pool.parse().ok()?,
+                        device_name: status.device.parse().ok()?,
                         share_id: status.share_id.clone(),
                     },
                     status,

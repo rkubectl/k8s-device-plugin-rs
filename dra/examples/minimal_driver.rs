@@ -32,7 +32,6 @@ use k8s_device_plugin_dra_core::CounterSet;
 use k8s_device_plugin_dra_core::CounterSetName;
 use k8s_device_plugin_dra_core::DeviceBinding;
 use k8s_device_plugin_dra_core::DeviceCounterConsumption;
-use k8s_device_plugin_dra_core::DeviceName;
 use k8s_device_plugin_dra_core::DeviceTaint;
 use k8s_device_plugin_dra_core::DeviceTaintEffect;
 use k8s_device_plugin_dra_core::DraDriver;
@@ -466,11 +465,7 @@ fn parse_device_names(names: &str) -> io::Result<Vec<PoolDevice>> {
     names
         .split(',')
         .filter(|name| !name.is_empty())
-        .map(|name| {
-            DeviceName::try_from(name)
-                .map(PoolDevice::new)
-                .map_err(io::Error::other)
-        })
+        .map(|name| name.parse().map(PoolDevice::new).map_err(io::Error::other))
         .collect()
 }
 

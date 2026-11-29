@@ -144,9 +144,13 @@ impl ClaimResolver {
         let devices = local
             .into_iter()
             .map(|result| {
-                let pool_name = PoolName::try_from(result.pool.as_str())
+                let pool_name = result
+                    .pool
+                    .parse()
                     .map_err(PrepareError::InvalidAllocatedPool)?;
-                let device_name = DeviceName::try_from(result.device.as_str())
+                let device_name = result
+                    .device
+                    .parse()
                     .map_err(PrepareError::InvalidAllocatedDevice)?;
                 Ok(AllocatedDevice {
                     pool_name,

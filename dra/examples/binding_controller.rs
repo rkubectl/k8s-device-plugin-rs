@@ -55,12 +55,8 @@ impl BindingState {
             if device.binding_conditions.as_ref().is_none_or(Vec::is_empty) {
                 continue;
             }
-            let pool_name = device.pool.as_str().try_into().map_err(io::Error::other)?;
-            let device_name = device
-                .device
-                .as_str()
-                .try_into()
-                .map_err(io::Error::other)?;
+            let pool_name = device.pool.parse().map_err(io::Error::other)?;
+            let device_name = device.device.parse().map_err(io::Error::other)?;
             let key = (
                 device.pool.clone(),
                 device.device.clone(),

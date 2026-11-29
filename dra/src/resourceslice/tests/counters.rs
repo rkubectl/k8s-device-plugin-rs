@@ -1,6 +1,7 @@
 use k8s_device_plugin_dra_core::CounterName;
 
 use k8s_device_plugin_dra_core::CounterSet;
+use k8s_device_plugin_dra_core::CounterSetName;
 use k8s_device_plugin_dra_core::DeviceCounterConsumption;
 use k8s_device_plugin_dra_core::Quantity;
 
@@ -390,7 +391,7 @@ async fn invalid_counter_pools_fail_before_any_write() {
         .insert("unknown".parse().unwrap(), Quantity::from(1));
     cases.push(unknown_counter);
     cases.push(paired_cards().with_counter_set(counter_set("pair-a", 2)));
-    assert!(k8s_device_plugin_dra_core::CounterSetName::try_from("bad.name").is_err());
+    assert!("bad.name".parse::<CounterSetName>().is_err());
     cases.push(paired_cards().with_counter_set(CounterSet::new("empty".parse().unwrap())));
     let mut too_many_counters = CounterSet::new("large".parse().unwrap());
     for i in 0..33 {
@@ -398,7 +399,7 @@ async fn invalid_counter_pools_fail_before_any_write() {
             too_many_counters.counter(format!("c-{i}").parse().unwrap(), Quantity::from(1));
     }
     cases.push(paired_cards().with_counter_set(too_many_counters));
-    assert!(CounterName::try_from("Bad").is_err());
+    assert!("Bad".parse::<CounterName>().is_err());
     let mut duplicate_consumption = paired_cards();
     let consumption = duplicate_consumption.devices[0].consumes_counters[0].clone();
     duplicate_consumption.devices[0]
@@ -418,7 +419,7 @@ async fn invalid_counter_pools_fail_before_any_write() {
         .counters
         .clear();
     cases.push(empty_consumption);
-    assert!(k8s_device_plugin_dra_core::CounterSetName::try_from("Bad").is_err());
+    assert!("Bad".parse::<CounterSetName>().is_err());
     let mut oversized_consumption = paired_cards();
     oversized_consumption.devices[0].consumes_counters[0].counters = (0..33)
         .map(|i| (format!("c-{i}").parse().unwrap(), Quantity::from(1)))

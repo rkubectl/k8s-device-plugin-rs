@@ -55,8 +55,8 @@ fn parse_devices(paths: &str) -> io::Result<Vec<Device>> {
         .map(|path| {
             let id = Utf8Path::new(path)
                 .file_name()
-                .map_or_else(|| path.to_string(), |name| name.to_string());
-            let id = DeviceId::try_from(id)
+                .unwrap_or(path)
+                .parse::<DeviceId>()
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
             if !ids.insert(id.clone()) {
                 return Err(io::Error::new(

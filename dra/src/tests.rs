@@ -760,9 +760,9 @@ async fn publisher_error_reports_panic() {
 async fn dra_constructors_reject_invalid_or_mismatched_driver_identity() {
     let (client, _) = mock_kube_client();
     for name in ["", "..", "example.com/widget", "UPPER.example"] {
-        assert!(DriverName::try_from(name).is_err());
+        assert!(name.parse::<DriverName>().is_err());
     }
-    assert!(NodeName::try_from("../node").is_err());
+    assert!("../node".parse::<NodeName>().is_err());
     let driver = StaticDraDriver {
         name: "example.com".parse().unwrap(),
         pool: "pool".parse().unwrap(),

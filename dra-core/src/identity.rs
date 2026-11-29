@@ -174,11 +174,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn try_from_infers_the_borrowed_string_type() {
+        let value = String::from("pool/example");
+        let pool = PoolName::try_from(value.borrow()).unwrap();
+        assert_eq!(pool.as_str(), value);
+    }
+
+    #[test]
     fn dns_label_identity_boundaries() {
         for valid in ["a", "0", "a-0", &"a".repeat(63)] {
-            assert!(DeviceName::try_from(valid).is_ok());
-            assert!(CounterName::try_from(valid).is_ok());
-            assert!(CounterSetName::try_from(valid).is_ok());
+            assert!(valid.parse::<DeviceName>().is_ok());
+            assert!(valid.parse::<CounterName>().is_ok());
+            assert!(valid.parse::<CounterSetName>().is_ok());
         }
         for invalid in [
             "",
@@ -191,16 +198,16 @@ mod tests {
             "é",
             &"a".repeat(64),
         ] {
-            assert!(DeviceName::try_from(invalid).is_err());
-            assert!(CounterName::try_from(invalid).is_err());
-            assert!(CounterSetName::try_from(invalid).is_err());
+            assert!(invalid.parse::<DeviceName>().is_err());
+            assert!(invalid.parse::<CounterName>().is_err());
+            assert!(invalid.parse::<CounterSetName>().is_err());
         }
     }
 
     #[test]
     fn subdomain_and_pool_boundaries() {
-        assert!(DriverName::try_from("a".repeat(63)).is_ok());
-        assert!(DriverName::try_from("a".repeat(64)).is_err());
+        assert!("a".repeat(63).parse::<DriverName>().is_ok());
+        assert!("a".repeat(64).parse::<DriverName>().is_err());
         let max = [
             "a".repeat(63),
             "b".repeat(63),
@@ -209,37 +216,30 @@ mod tests {
         ]
         .join(".");
         assert_eq!(max.len(), 253);
-        assert!(NodeName::try_from(max.clone()).is_ok());
-        assert!(PoolName::try_from(max.clone()).is_ok());
-        assert!(PoolName::try_from(format!("{max}x")).is_err());
-        assert!(NodeName::try_from(format!("{max}x")).is_err());
+        assert!(max.parse::<NodeName>().is_ok());
+        assert!(max.parse::<PoolName>().is_ok());
+        assert!(format!("{max}x").parse::<PoolName>().is_err());
+        assert!(format!("{max}x").parse::<NodeName>().is_err());
         for len in [63, 64, 253] {
             let long_component = "a".repeat(len);
             assert_eq!(
-                NodeName::try_from(long_component.as_str())
-                    .unwrap()
-                    .as_str(),
+                long_component.parse::<NodeName>().unwrap().as_str(),
                 long_component
             );
             assert_eq!(
-                PoolName::try_from(long_component.as_str())
-                    .unwrap()
-                    .as_str(),
+                long_component.parse::<PoolName>().unwrap().as_str(),
                 long_component
             );
         }
-        assert!(NodeName::try_from("a".repeat(254)).is_err());
-        assert!(PoolName::try_from("a".repeat(254)).is_err());
+        assert!("a".repeat(254).parse::<NodeName>().is_err());
+        assert!("a".repeat(254).parse::<PoolName>().is_err());
         let nested = format!("pool/{}", "a".repeat(64));
-        assert_eq!(
-            PoolName::try_from(nested.as_str()).unwrap().as_str(),
-            nested
-        );
+        assert_eq!(nested.parse::<PoolName>().unwrap().as_str(), nested);
         let nested_max = format!("pool/{}", "a".repeat(248));
         assert_eq!(nested_max.len(), 253);
-        assert!(PoolName::try_from(nested_max.as_str()).is_ok());
-        assert!(PoolName::try_from(format!("{nested_max}a")).is_err());
-        assert!(PoolName::try_from("pool.example/tenant-a.example").is_ok());
+        assert!(nested_max.parse::<PoolName>().is_ok());
+        assert!(format!("{nested_max}a").parse::<PoolName>().is_err());
+        assert!("pool.example/tenant-a.example".parse::<PoolName>().is_ok());
         for invalid in [
             "",
             ".",
@@ -252,8 +252,8 @@ mod tests {
             "a\0b",
             "é",
         ] {
-            assert!(DriverName::try_from(invalid).is_err(), "{invalid:?}");
-            assert!(NodeName::try_from(invalid).is_err(), "{invalid:?}");
+            assert!(invalid.parse::<DriverName>().is_err(), "{invalid:?}");
+            assert!(invalid.parse::<NodeName>().is_err(), "{invalid:?}");
         }
         for invalid in [
             "",
@@ -265,7 +265,7 @@ mod tests {
             "pool/a\0b",
             "pool/é",
         ] {
-            assert!(PoolName::try_from(invalid).is_err(), "{invalid:?}");
+            assert!(invalid.parse::<PoolName>().is_err(), "{invalid:?}");
         }
     }
 

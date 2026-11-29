@@ -180,15 +180,15 @@ mod tests {
     #[test]
     fn device_id_preserves_non_dns_and_byte_boundaries() {
         for value in ["GPU/0", "with space", "é", "a\0b", &"a".repeat(63)] {
-            let id = DeviceId::try_from(value).unwrap();
+            let id = value.parse::<DeviceId>().unwrap();
             assert_eq!(id.as_str(), value);
         }
-        assert!(matches!(DeviceId::try_from(""), Err(DeviceIdError::Empty)));
+        assert!(matches!("".parse::<DeviceId>(), Err(DeviceIdError::Empty)));
         assert!(matches!(
-            DeviceId::try_from("a".repeat(64)),
+            "a".repeat(64).parse::<DeviceId>(),
             Err(DeviceIdError::TooLong(_))
         ));
-        assert!(DeviceId::try_from("é".repeat(32)).is_err());
+        assert!("é".repeat(32).parse::<DeviceId>().is_err());
         let map = BTreeMap::from([("GPU/0".parse::<DeviceId>().unwrap(), 1)]);
         assert_eq!(map.get("GPU/0"), Some(&1));
     }
@@ -201,33 +201,53 @@ mod tests {
             "example.com/GPU.v_1",
         ] {
             assert_eq!(
-                ExtendedResourceName::try_from(value).unwrap().as_str(),
+                value.parse::<ExtendedResourceName>().unwrap().as_str(),
                 value
             );
         }
         assert!(matches!(
-            ExtendedResourceName::try_from(""),
+            "".parse::<ExtendedResourceName>(),
             Err(ExtendedResourceNameError::Empty)
         ));
         for value in ["widget", "example.com/widget/extra"] {
             assert!(matches!(
-                ExtendedResourceName::try_from(value),
+                value.parse::<ExtendedResourceName>(),
                 Err(ExtendedResourceNameError::Malformed(_))
             ));
         }
         assert!(matches!(
-            ExtendedResourceName::try_from("Example.com/widget"),
+            "Example.com/widget".parse::<ExtendedResourceName>(),
             Err(ExtendedResourceNameError::InvalidDomain(_))
         ));
         for suffix in ["", "-a", "a_", ".a", "a/b", "é"] {
-            assert!(ExtendedResourceName::try_from(format!("example.com/{suffix}")).is_err());
+            assert!(
+                format!("example.com/{suffix}")
+                    .parse::<ExtendedResourceName>()
+                    .is_err()
+            );
         }
-        assert!(ExtendedResourceName::try_from(format!("example.com/{}", "A".repeat(63))).is_ok());
-        assert!(ExtendedResourceName::try_from(format!("example.com/{}", "a".repeat(64))).is_err());
-        assert!(ExtendedResourceName::try_from(format!("{}/gpu", "a".repeat(244))).is_ok());
-        assert!(ExtendedResourceName::try_from(format!("{}/gpu", "a".repeat(245))).is_err());
+        assert!(
+            format!("example.com/{}", "A".repeat(63))
+                .parse::<ExtendedResourceName>()
+                .is_ok()
+        );
+        assert!(
+            format!("example.com/{}", "a".repeat(64))
+                .parse::<ExtendedResourceName>()
+                .is_err()
+        );
+        assert!(
+            format!("{}/gpu", "a".repeat(244))
+                .parse::<ExtendedResourceName>()
+                .is_ok()
+        );
+        assert!(
+            format!("{}/gpu", "a".repeat(245))
+                .parse::<ExtendedResourceName>()
+                .is_err()
+        );
         assert!(matches!(
-            ExtendedResourceName::try_from("requests.example.com/gpu"),
+            "requests.example.com/gpu".parse::<ExtendedResourceName>(),
             Err(ExtendedResourceNameError::ReservedPrefix(_))
         ));
         for value in [
@@ -236,7 +256,7 @@ mod tests {
             "notkubernetes.io/widget",
         ] {
             assert!(matches!(
-                ExtendedResourceName::try_from(value),
+                value.parse::<ExtendedResourceName>(),
                 Err(ExtendedResourceNameError::ReservedDomain(_))
             ));
         }

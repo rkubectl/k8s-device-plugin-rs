@@ -31,7 +31,9 @@ fn register_uses_socket_filename_as_endpoint() {
 
 #[test]
 fn new_rejects_malformed_resource_name() {
-    let err = ExtendedResourceName::try_from("widget").expect_err("no domain in name");
+    let err = "widget"
+        .parse::<ExtendedResourceName>()
+        .expect_err("no domain in name");
     assert_eq!(
         err,
         ExtendedResourceNameError::Malformed("widget".to_string())
@@ -267,7 +269,7 @@ async fn list_and_watch_does_not_repeat_unchanged_devices() {
 async fn list_and_watch_drops_invalid_device_but_keeps_valid_sibling() {
     use v1beta1::DevicePlugin as _;
 
-    assert!(DeviceId::try_from("").is_err());
+    assert!("".parse::<DeviceId>().is_err());
     let devices = Arc::new(Mutex::new(vec![
         make_device("dev-0", Health::Healthy),
         Device::rdwr("bad-path".parse().unwrap(), "relative"),

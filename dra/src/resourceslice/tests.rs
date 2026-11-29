@@ -1228,7 +1228,7 @@ async fn refuse_cross_pool_name_collision_before_replacing_a_slice() {
 
 #[tokio::test]
 async fn refuse_invalid_pool_and_unidentified_stale_slices_without_mutation() {
-    assert!(PoolName::try_from("pool//invalid").is_err());
+    assert!("pool//invalid".parse::<PoolName>().is_err());
     let (publisher, mut handle) = mock_publisher(one_pool("empty", vec![]));
     let script = async {
         respond(&mut handle, 200, &node("node-0", "node-uid-0")).await;
