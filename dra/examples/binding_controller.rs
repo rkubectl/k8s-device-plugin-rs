@@ -9,12 +9,12 @@ use std::time::Duration;
 use k8s_openapi::Metadata as _;
 use k8s_openapi::api::resource::v1 as resourcev1;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1 as metav1;
-use k8s_openapi::jiff;
 
 use k8s_device_plugin_dra::ClaimDeviceStatus;
 use k8s_device_plugin_dra::ClaimDeviceStatusPublisher;
 use k8s_device_plugin_dra::KubeClientExt as _;
 use k8s_device_plugin_dra::ResourceClaimExt as _;
+use k8s_device_plugin_dra::TimeExt as _;
 use k8s_device_plugin_dra_core::ClaimRef;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,7 +175,7 @@ async fn main() -> io::Result<()> {
             "claim UID changed before reporting binding state",
         ));
     }
-    let now = metav1::Time::from(jiff::Timestamp::now());
+    let now = metav1::Time::now();
     let statuses = state.statuses_for_claim(&claim, &driver, &now)?;
     let result = ClaimDeviceStatusPublisher::new(client, driver.parse().map_err(io::Error::other)?)
         .publish_fields(&claim_ref, statuses)
@@ -237,7 +237,7 @@ mod tests {
 
     #[test]
     fn reports_pending_ready_and_failed_on_per_device_status() {
-        let now = metav1::Time(jiff::Timestamp::from_second(100).unwrap());
+        let now = metav1::Time::from_second(100).unwrap();
         for (state, expected) in [
             (BindingState::Pending, ["False", "False"]),
             (BindingState::Ready, ["True", "False"]),
@@ -260,8 +260,8 @@ mod tests {
     #[test]
     fn repeated_reports_preserve_transition_times_but_status_changes_advance_them() {
         let mut claim = allocated_claim();
-        let old = metav1::Time(jiff::Timestamp::from_second(100).unwrap());
-        let now = metav1::Time(jiff::Timestamp::from_second(200).unwrap());
+        let old = metav1::Time::from_second(100).unwrap();
+        let now = metav1::Time::from_second(200).unwrap();
         let reports = BindingState::Ready
             .statuses_for_claim(&claim, "dra.example.com", &old)
             .unwrap();
@@ -291,7 +291,7 @@ mod tests {
 
     #[test]
     fn refuses_unallocated_and_other_driver_claims_and_unknown_states() {
-        let now = metav1::Time(jiff::Timestamp::from_second(100).unwrap());
+        let now = metav1::Time::from_second(100).unwrap();
         assert!(
             BindingState::Ready
                 .statuses_for_claim(&allocated_claim(), "other.example.com", &now)

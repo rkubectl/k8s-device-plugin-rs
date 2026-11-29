@@ -2,7 +2,6 @@
 
 use std::sync::atomic::Ordering;
 
-use k8s_openapi::jiff;
 use kube::Resource as _;
 
 use super::*;
@@ -61,14 +60,9 @@ fn inventory_device_to_wire(
             }
             let time_added = taint
                 .time_added
-                .map(|seconds| {
-                    jiff::Timestamp::from_second(seconds)
-                        .map(metav1::Time)
-                        .map_err(|_| {
-                            invalid_pool_error(pool_name, "has an invalid taint timestamp")
-                        })
-                })
-                .transpose()?;
+                .map(metav1::Time::from_second)
+                .transpose()
+                .map_err(|_| invalid_pool_error(pool_name, "has an invalid taint timestamp"))?;
             Ok(resourcev1::DeviceTaint {
                 key: taint.key,
                 value: (!taint.value.is_empty()).then_some(taint.value),

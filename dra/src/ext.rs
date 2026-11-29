@@ -1,3 +1,5 @@
+use k8s_openapi::jiff;
+
 use super::*;
 
 /// Typed API factories that centralize Kubernetes resource scope selection.
@@ -98,9 +100,44 @@ impl ResourceClaimExt for resourcev1::ResourceClaim {
     }
 }
 
+/// Constructors for Kubernetes timestamps.
+pub trait TimeExt: Sized {
+    /// Returns the current system time.
+    ///
+    /// # Panics
+    ///
+    /// Follows [`jiff::Timestamp::now`], which panics if the clock is outside
+    /// Jiff's representable range.
+    fn now() -> Self;
+
+    /// Constructs a timestamp from signed seconds since the Unix epoch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `second` is outside Jiff's representable range.
+    fn from_second(second: i64) -> Result<Self, jiff::Error>;
+}
+
+impl TimeExt for metav1::Time {
+    fn now() -> Self {
+        jiff::Timestamp::now().into()
+    }
+
+    fn from_second(second: i64) -> Result<Self, jiff::Error> {
+        jiff::Timestamp::from_second(second).map(Self::from)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_from_second_preserves_wire_format_and_rejects_out_of_range_values() {
+        let time = metav1::Time::from_second(-1).unwrap();
+        assert_eq!(json::to_value(time).unwrap(), "1969-12-31T23:59:59Z");
+        assert!(metav1::Time::from_second(i64::MAX).is_err());
+    }
 
     #[test]
     fn allocation_results_distinguish_missing_and_empty_lists() {

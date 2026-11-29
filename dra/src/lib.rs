@@ -61,6 +61,7 @@ pub use device_status::ClaimDeviceStatusPublishOutcome;
 pub use device_status::ClaimDeviceStatusPublisher;
 pub use ext::KubeClientExt;
 pub use ext::ResourceClaimExt;
+pub use ext::TimeExt;
 pub use health::DraPluginLivenessProbe;
 pub use metadata::DeviceMetadataOptions;
 pub use pool_status::PoolStatusClient;
