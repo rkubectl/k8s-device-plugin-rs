@@ -26,13 +26,14 @@ created and printed. `DRA_MULTI_NODE_CLUSTER` optionally changes the default
 `dra-validation-mok-136` name; it must start with `dra-validation-mok-` and
 contain at most 40 lowercase letters, digits and hyphens.
 
-The runner refuses an existing target or worker prefix and any running
-Kubernetes profile. Stop other profiles yourself before running it. It creates
-and deletes only the new cluster, uses a private temporary kubeconfig, and
-does not select a context in your normal configuration. Creation failures
-also trigger deletion of partially created nodes. Existing stopped profiles
-and the builder stay outside its ownership. Avoid concurrent host operations
-that create/start profiles during acceptance.
+The runner checks both ordinary Container inventory and the Kubernetes-scoped
+`k8s-versioned list` for an existing target or worker prefix. It refuses to run
+while any Kubernetes profile is running. After creation it uses
+`k8s-versioned write-config` to populate a private temporary kubeconfig and
+passes the cluster context explicitly to kubectl. Scoped inventory also finds
+partially created nodes for cleanup and verifies their removal. Existing stopped
+profiles and the builder stay outside its ownership. Avoid concurrent host
+operations that create/start profiles during acceptance.
 
 ## Gates and evidence
 
@@ -70,8 +71,9 @@ It then verifies:
    pass. Consumer A retains its UID/container ID, CDI and metadata, then
    completes unprepare and artifact cleanup after deletion.
 
-Evidence includes the original context name, rendered deployment, node
-inventories, version, inspected/imported image identities,
+Evidence includes the original context name, rendered deployment, ordinary
+`inventory-{before,after}.json`, scoped `cluster-inventory-{before,after}.json`,
+the owned `native-nodes.json`, version, inspected/imported image identities,
 baseline/post-maintenance/upgraded Pods and slices, consumer and claim
 snapshots, per-claim unprepare logs and zero samples, metric samples,
 upgrade watch/order, final diagnostics and
@@ -81,13 +83,31 @@ successful run fail. Credential-bearing temporary files are removed.
 
 Run `mise run dra-test-multi-node` for the VM-free orchestration/failure tests;
 they are also part of `mise run ci`. The command doubles exercise the actual
-Bash and jq predicates, including missing metrics, leftover CDI artifacts,
-bad upgrade ordering, partial creation and failed cleanup.
+Bash and jq predicates with distinct ordinary and scoped inventories, including
+partial creation, leftover nodes, unavailable cleanup receipts, missing
+metrics, leftover CDI artifacts and bad upgrade ordering.
 
 Widget acceptance establishes framework lifecycle evidence. Hardware
 discovery, attachment, release, admission policy, credentials and least-privilege
 deployment still require representative qualification by each driver. This
 run adds no optional DRA gate and does not qualify seamless surge upgrades.
+
+## Acceptance on Container 1.7.1 (2026-11-30)
+
+The full lifecycle passed on Kubernetes v1.36.1 with Container 1.7.1
+(Homebrew `1.7.1_2`) and `k8s-versioned` at `fa684ee`. The scoped inventory
+confirmed three running arm64 nodes with `rosetta=false`. Exact-ID
+`container exec` reached all three nodes and verified both imported image
+digests through containerd and CRI. The baseline and upgrade images were
+`docker.io/library/dra-mok:baseline-041` and
+`docker.io/library/dra-audit:23fb305`.
+
+Concurrent allocation, claim release before drain, rolling upgrade order,
+consumer continuity, and final unprepare all passed. The runner and cleanup
+both exited zero. A separate scoped inventory confirmed the validation nodes
+were gone. The five existing Kubernetes profiles and the builder remained
+stopped, and the original kubeconfig context was preserved. Raw evidence is
+in `/private/tmp/dra-scoped-olqn.RgPSpX/run` on the validation host.
 
 ## Acceptance: 2026-11-05
 

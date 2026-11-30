@@ -34,9 +34,22 @@ retry() {
     printf 'bounded check failed: %s\n' "$*" >&2
     return 1
 }
-owned_inventory() {
-    "$CONTAINER" list --all --format json |
-        "$JQ" --arg cluster "$CLUSTER" '[.[] | select(.id == $cluster or (.id | startswith($cluster + "-worker-")))]'
+read_inventory() {
+    "$CONTAINER" "$@" --format json |
+        "$JQ" -ces '
+            if length == 1 and (.[0] | type == "array" and
+                all(.[]; (.id | type == "string" and length > 0) and (.status.state | type == "string")))
+            then .[0]
+            else error("expected a single Container inventory array") end'
+}
+owned_nodes() {
+    "$JQ" --arg cluster "$CLUSTER" '[.[] | select(.id == $cluster or (.id | startswith($cluster + "-worker-")))]'
+}
+no_owned_nodes() {
+    owned_nodes | "$JQ" -e 'length == 0' >/dev/null
+}
+write_inventory() {
+    "$JQ" 'map({id,state:.status.state,arch:.configuration.platform.architecture,rosetta:.configuration.rosetta})'
 }
 stop_watch() {
     if [[ -n "$WATCH_PID" ]]; then
@@ -60,27 +73,28 @@ diagnostics() {
     done
 }
 cleanup() {
-    local result=$? cleanup_result=0 remaining
+    local result=$? cleanup_result=0 cluster_after ordinary_after cluster_before_delete
     trap - EXIT INT TERM
     set +e
     stop_watch
     if ((API_READY)); then diagnostics; fi
     if ((CREATED)); then
-        remaining=$(owned_inventory)
-        if [[ $? != 0 ]]; then
+        if ! cluster_before_delete=$(read_inventory k8s-versioned list); then
             cleanup_result=1
-        elif [[ $("$JQ" 'length' <<< "$remaining") != 0 ]]; then
+        elif ! no_owned_nodes <<< "$cluster_before_delete"; then
             "$CONTAINER" k8s-versioned delete --name "$CLUSTER" || cleanup_result=$?
         fi
-        remaining=$(owned_inventory)
-        if [[ $? != 0 ]] || ! "$JQ" -e 'length == 0' <<< "$remaining" >/dev/null; then
+        if ! cluster_after=$(read_inventory k8s-versioned list) ||
+            ! write_inventory <<< "$cluster_after" > "$ARTIFACTS/cluster-inventory-after.json" ||
+            ! no_owned_nodes <<< "$cluster_after"; then
             printf 'owned cluster cleanup failed: %s\n' "$CLUSTER" >&2
             cleanup_result=1
         fi
     fi
-    "$CONTAINER" list --all --format json |
-        "$JQ" '[.[] | {id,state:.status.state,arch:.configuration.platform.architecture,rosetta:.configuration.rosetta}]' \
-        > "$ARTIFACTS/inventory-after.json" || cleanup_result=1
+    if ! ordinary_after=$(read_inventory list --all) ||
+        ! write_inventory <<< "$ordinary_after" > "$ARTIFACTS/inventory-after.json"; then
+        cleanup_result=1
+    fi
     "$JQ" -n --argjson result "$result" --argjson cleanup "$cleanup_result" \
         '{result:$result,cleanup:$cleanup}' > "$ARTIFACTS/result.json"
     if [[ -n "$WORK_DIR" ]]; then rm -rf -- "$WORK_DIR"; fi
@@ -93,13 +107,12 @@ for command in "$CONTAINER" "$KUBECTL" "$JQ"; do command -v "$command" >/dev/nul
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || die 'requires native arm64 macOS'
 [[ "$CLUSTER" =~ ^dra-validation-mok-[a-z0-9-]+$ && ${#CLUSTER} -le 40 ]] ||
     die 'use a dedicated dra-validation-mok-* name of at most 40 characters'
-inventory=$("$CONTAINER" list --all --format json)
-"$JQ" -e --arg cluster "$CLUSTER" '
-    all(.[]; .id != $cluster and (.id | startswith($cluster + "-worker-") | not)) and
-    all(.[]; .status.state != "running" or
-        ((.configuration.labels["com.apple.container.plugin"] // "") |
-         test("^(cluster|k8s|rosettaless-k8s)$") | not))
-' <<< "$inventory" >/dev/null || die 'existing target or running Kubernetes profile; refusing mutation'
+inventory=$(read_inventory list --all)
+cluster_inventory=$(read_inventory k8s-versioned list)
+if ! no_owned_nodes <<< "$inventory" || ! no_owned_nodes <<< "$cluster_inventory" ||
+    ! "$JQ" -e 'all(.[]; .status.state != "running")' <<< "$cluster_inventory" >/dev/null; then
+    die 'existing target or running Kubernetes profile; refusing mutation'
+fi
 
 if [[ -n ${DRA_MULTI_NODE_ARTIFACTS:-} ]]; then
     ARTIFACTS=$DRA_MULTI_NODE_ARTIFACTS
@@ -108,8 +121,8 @@ if [[ -n ${DRA_MULTI_NODE_ARTIFACTS:-} ]]; then
 else
     ARTIFACTS=$(mktemp -d)
 fi
-"$JQ" '[.[] | {id,state:.status.state,arch:.configuration.platform.architecture,rosetta:.configuration.rosetta}]' \
-    <<< "$inventory" > "$ARTIFACTS/inventory-before.json"
+write_inventory <<< "$inventory" > "$ARTIFACTS/inventory-before.json"
+write_inventory <<< "$cluster_inventory" > "$ARTIFACTS/cluster-inventory-before.json"
 "$KUBECTL" config current-context > "$ARTIFACTS/original-context.txt" 2> "$ARTIFACTS/original-context-error.txt" || true
 for slot in baseline upgrade; do
     if [[ "$slot" == baseline ]]; then image=$BASELINE; else image=$UPGRADE; fi
@@ -137,13 +150,13 @@ trap 'exit 143' TERM
 CREATED=1
 printf 'Creating isolated native v1.36.1 cluster %s with two workers\n' "$CLUSTER"
 "$CONTAINER" k8s-versioned create --name "$CLUSTER" --kubernetes-version v1.36.1 --workers 2 --cpus 2 --memory 2G
-owned_inventory > "$ARTIFACTS/native-nodes.json"
+read_inventory k8s-versioned list | owned_nodes > "$ARTIFACTS/native-nodes.json"
 "$JQ" -e --argjson names "$("$JQ" -nc --arg c "$CLUSTER" --arg a "$NODE_A" --arg b "$NODE_B" '[$c,$a,$b] | sort')" '
     (map(.id) | sort) == $names and
     all(.[]; .status.state == "running" and .configuration.rosetta == false and
         .configuration.platform.architecture == "arm64")
 ' "$ARTIFACTS/native-nodes.json" >/dev/null || die 'native node identity/architecture check failed'
-[[ $("$KUBECTL" config current-context) == "$CLUSTER" ]] || die 'temporary kubeconfig was not selected'
+"$CONTAINER" k8s-versioned write-config --name "$CLUSTER" --kubeconfig "$KUBECONFIG"
 k version -o json > "$ARTIFACTS/version.json"
 "$JQ" -e '.serverVersion.gitVersion == "v1.36.1"' "$ARTIFACTS/version.json" >/dev/null
 k wait --for=condition=Ready nodes --all --timeout=180s

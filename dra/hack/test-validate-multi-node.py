@@ -56,8 +56,13 @@ def consumer(suffix):
             'containerID': ('restarted-' if state.get('slot') == 'upgrade' and state.get('restart_consumer') else 'consumer-')+suffix}]}}
 
 if kind == 'container':
-    if args[0] == 'list':
+    if args == ['list', '--all', '--format', 'json']:
         emit(state['inventory'])
+    elif args == ['k8s-versioned', 'list', '--format', 'json']:
+        mode = state.get('after_delete_inventory') if state.get('deleted') else state.get('cluster_inventory_mode')
+        if mode == 'empty': sys.exit(0)
+        if mode == 'error': fail()
+        emit(None if mode == 'null' else state['cluster_inventory'])
     elif args[:2] == ['image', 'inspect']:
         slot = args[2].rsplit(':', 1)[1]
         if state.get('identical'): slot = 'baseline'
@@ -65,20 +70,29 @@ if kind == 'container':
             'variants': [{'digest': 'sha256:manifest-'+slot, 'platform': {'os': 'linux',
                 'architecture': state.get('image_arch', 'arm64')}}]}])
     elif args[:2] == ['k8s-versioned', 'create']:
-        state['inventory'] += [{'id': node, 'status': {'state': 'running'},
+        created = nodes[:1] if state.get('failure') == 'create' else nodes
+        state['cluster_inventory'] += [{'id': node, 'status': {'state': 'running'},
             'configuration': {'rosetta': state.get('rosetta', False), 'platform': {'architecture': 'arm64'},
-                'labels': {'com.apple.container.plugin': 'cluster'}}} for node in nodes]
-        Path(os.environ['KUBECONFIG']).write_text('temporary secret')
-        state['kubeconfig'] = os.environ['KUBECONFIG']
+                'labels': {'com.apple.container.plugin': 'cluster'}}} for node in created]
         save()
         if state.get('failure') == 'create': fail(24)
+    elif args[:2] == ['k8s-versioned', 'write-config']:
+        path = os.environ['KUBECONFIG']
+        if args[2:] != ['--name', c, '--kubeconfig', path] or Path(path).exists(): fail(93)
+        Path(path).write_text(c)
+        state['kubeconfig'] = path
+        save()
     elif args[:2] == ['k8s-versioned', 'delete']:
+        if args[2:] != ['--name', c]: fail(93)
         if state.get('cleanup_failure'): fail(29)
-        state['inventory'] = [v for v in state['inventory'] if v['id'] not in nodes]
+        remove = nodes[:-1] if state.get('leftover_node') else nodes
+        state['cluster_inventory'] = [v for v in state['cluster_inventory'] if v['id'] not in remove]
+        state['deleted'] = True
         save()
     elif args[:2] == ['k8s-versioned', 'load-image']:
         if state.get('failure') == 'import': fail(25)
     elif args[0] == 'exec':
+        if not any(v['id'] == args[1] for v in state['cluster_inventory']): fail(93)
         if args[2] == 'ctr':
             if args[6] == 'list':
                 tag = args[7].removeprefix('name==')
@@ -98,8 +112,10 @@ if kind == 'container':
     else: fail(98)
 elif kind == 'kubectl':
     if args == ['config', 'current-context']:
-        print(c)
+        print('original-context')
         sys.exit(0)
+    config = Path(os.environ['KUBECONFIG'])
+    if args[:2] != ['--context', c] or not config.exists() or config.read_text() != c: fail(93)
     args = args[3:]
     if args[:1] == ['-n']: args = args[2:]
     slot = state.get('slot', 'baseline')
@@ -191,10 +207,12 @@ class LifecycleTests(unittest.TestCase):
     def run_lifecycle(self, overrides=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            inventory = [{'id': 'existing', 'status': {'state': 'stopped'},
-                          'configuration': {'rosetta': False, 'platform': {'architecture': 'arm64'},
-                                            'labels': {'com.apple.container.plugin': 'cluster'}}}]
-            state = {'inventory': inventory}
+            state = {
+                'inventory': [{'id': 'buildkit', 'status': {'state': 'stopped'}}],
+                'cluster_inventory': [{'id': 'existing', 'status': {'state': 'stopped'},
+                    'configuration': {'rosetta': False, 'platform': {'architecture': 'arm64'},
+                                      'labels': {'com.apple.container.plugin': 'cluster'}}}],
+            }
             state.update(overrides or {})
             (root/'state.json').write_text(json.dumps(state))
             for name in ['container', 'kubectl', 'uname', 'sleep']:
@@ -219,20 +237,30 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual(original.read_text(), 'original context and credentials')
             if 'kubeconfig' in state: self.assertFalse(Path(state['kubeconfig']).exists())
             evidence = root/'evidence'/'result.json'
-            order = root/'evidence'/'upgrade-order.json'
-            if order.exists(): state['upgrade_order'] = json.loads(order.read_text())
+            for name in ['upgrade-order', 'inventory-before', 'inventory-after',
+                         'cluster-inventory-before', 'cluster-inventory-after', 'native-nodes']:
+                artifact = root/'evidence'/(name+'.json')
+                if artifact.exists() and artifact.stat().st_size:
+                    state[name] = json.loads(artifact.read_text())
             return result, calls, state, json.loads(evidence.read_text()) if evidence.exists() else None
 
     def assert_clean(self, state):
-        self.assertEqual([v['id'] for v in state['inventory']], ['existing'])
-        self.assertEqual(state['inventory'][0]['status']['state'], 'stopped')
+        self.assertEqual([v['id'] for v in state['inventory']], ['buildkit'])
+        self.assertEqual([v['id'] for v in state['cluster_inventory']], ['existing'])
+        self.assertEqual(state['cluster_inventory'][0]['status']['state'], 'stopped')
 
     def test_success_and_release_before_drain(self):
         result, calls, state, evidence = self.run_lifecycle()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_clean(state)
         self.assertEqual(evidence, {'result': 0, 'cleanup': 0})
-        for transition in state['upgrade_order']:
+        self.assertEqual(state['inventory-before'], state['inventory-after'])
+        self.assertEqual(state['cluster-inventory-before'], state['cluster-inventory-after'])
+        self.assertEqual([v['id'] for v in state['inventory-after']], ['buildkit'])
+        self.assertEqual([v['id'] for v in state['cluster-inventory-after']], ['existing'])
+        self.assertEqual([v['id'] for v in state['native-nodes']], [
+            'dra-validation-mok-test', 'dra-validation-mok-test-worker-1', 'dra-validation-mok-test-worker-2'])
+        for transition in state['upgrade-order']:
             self.assertLess(transition['terminatedEvent'], transition['runningEvent'])
             self.assertGreater(transition['deletedEvent'], transition['addedEvent'])
         ds = state['deployment']['spec']
@@ -257,17 +285,25 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse(any(call[:2] == ['container', 'stop'] for call in calls))
 
     def test_reject_existing_target_and_worker_prefix(self):
-        for name in ['dra-validation-mok-test', 'dra-validation-mok-test-worker-1']:
-            with self.subTest(name=name):
-                result, calls, _, _ = self.run_lifecycle({'inventory': [{'id': name}]})
-                self.assertNotEqual(result.returncode, 0)
-                self.assertFalse(any('create' in c for c in calls))
+        for scope in ['inventory', 'cluster_inventory']:
+            for name in ['dra-validation-mok-test', 'dra-validation-mok-test-worker-1']:
+                with self.subTest(scope=scope, name=name):
+                    result, calls, _, _ = self.run_lifecycle({scope: [{'id': name, 'status': {'state': 'stopped'}}]})
+                    self.assertIn('existing target', result.stderr)
+                    self.assertFalse(any('create' in c or 'delete' in c for c in calls))
 
     def test_reject_running_kubernetes_profiles(self):
         for plugin in ['cluster', 'k8s', 'rosettaless-k8s']:
             with self.subTest(plugin=plugin):
-                result, calls, _, _ = self.run_lifecycle({'inventory': [{'id': 'foreign', 'status': {'state': 'running'},
+                result, calls, _, _ = self.run_lifecycle({'cluster_inventory': [{'id': 'foreign', 'status': {'state': 'running'},
                     'configuration': {'labels': {'com.apple.container.plugin': plugin}}}]})
+                self.assertIn('running Kubernetes profile', result.stderr)
+                self.assertFalse(any('create' in c for c in calls))
+
+    def test_unavailable_scoped_inventory_prevents_creation(self):
+        for mode in ['empty', 'null', 'error']:
+            with self.subTest(mode=mode):
+                result, calls, _, _ = self.run_lifecycle({'cluster_inventory_mode': mode})
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(any('create' in c for c in calls))
 
@@ -340,6 +376,21 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(result.returncode, 24, result.stderr)
         self.assertEqual(evidence['result'], 24)
         self.assertNotEqual(evidence['cleanup'], 0)
+
+    def test_cleanup_requires_a_scoped_receipt_without_owned_nodes(self):
+        result, _, state, evidence = self.run_lifecycle({'leftover_node': True})
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(evidence, {'result': 0, 'cleanup': 1})
+        self.assertEqual(state['inventory-after'], state['inventory-before'])
+        self.assertEqual([v['id'] for v in state['cluster-inventory-after']],
+                         ['existing', 'dra-validation-mok-test-worker-2'])
+
+        for mode in ['empty', 'null', 'error']:
+            with self.subTest(mode=mode):
+                result, _, state, evidence = self.run_lifecycle({'after_delete_inventory': mode})
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(evidence, {'result': 0, 'cleanup': 1})
+                self.assertNotIn('cluster-inventory-after', state)
 
 
 if __name__ == '__main__':
