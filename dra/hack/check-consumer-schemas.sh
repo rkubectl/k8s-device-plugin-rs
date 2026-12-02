@@ -52,6 +52,10 @@ fn main() {
         name: "claim".into(),
         uid: "claim-uid".into(),
     };
+    let allocated = k8s_device_plugin::AllocatedDevice::new(
+        "pool".parse().unwrap(), "device".parse().unwrap(), Some("request".into()),
+    );
+    let _: &[k8s_device_plugin::DeviceToleration] = allocated.tolerations();
     let (client, _handle) = k8s_device_plugin_test::kube_mock::mock_kube_client();
     let _: kube::Api<resourcev1::ResourceClaim> =
         <kube::Client as k8s_device_plugin::dra::KubeClientExt>::resource_claims(&client, &claim);

@@ -66,6 +66,18 @@ the ordinary 128-device limit. Adding/removing/changing a taint advances the
 pool generation; repeating an unchanged snapshot converges without writes.
 API-server validation still checks Kubernetes key/value syntax.
 
+## Preparation-time policy
+
+`AllocatedDevice::tolerations()` returns the request tolerations Kubernetes
+recorded for that device when it was allocated. Both preparation hooks receive
+the snapshot from the resolver's existing claim read. An omitted or empty
+allocation-result list of tolerations produces an empty slice.
+
+A backend can compare the recorded tolerations with its current device taints
+before admitting a diagnostic workload. Use the current backend state because
+a device can become faulty after allocation. The backend owns the preparation
+decision. Kubernetes continues to own scheduling and eviction.
+
 ## Administrator rules
 
 An operator can apply a `resource.k8s.io/v1` DeviceTaintRule on v1.37,

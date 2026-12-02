@@ -1,6 +1,7 @@
-use super::*;
-
+use k8s_openapi::api::resource::v1 as resourcev1;
 use tokio::sync::mpsc;
+
+use super::*;
 
 pub use k8s_quantity::Quantity;
 pub use k8s_quantity::QuantityParseError;
@@ -106,6 +107,36 @@ pub struct ClaimRef {
     pub name: String,
 }
 
+/// A device request toleration recorded by Kubernetes at allocation time.
+///
+/// Fields retain the values and omissions reported by the API server.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DeviceToleration {
+    /// Taint key. An omitted or empty key with `Exists` matches every key.
+    pub key: Option<String>,
+    /// Matching operator. Kubernetes defaults an omitted operator to `Equal`.
+    pub operator: Option<String>,
+    /// Taint value to compare when the operator is `Equal`.
+    pub value: Option<String>,
+    /// Taint effect. An omitted or empty effect matches every effect.
+    pub effect: Option<String>,
+    /// Time in seconds that a matching `NoExecute` taint is tolerated.
+    pub toleration_seconds: Option<i64>,
+}
+
+impl From<&resourcev1::DeviceToleration> for DeviceToleration {
+    fn from(value: &resourcev1::DeviceToleration) -> Self {
+        Self {
+            key: value.key.clone(),
+            operator: value.operator.clone(),
+            value: value.value.clone(),
+            effect: value.effect.clone(),
+            toleration_seconds: value.toleration_seconds,
+        }
+    }
+}
+
 /// One device the scheduler allocated to a claim, as recorded in
 /// `ResourceClaim.status.allocation.devices`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,6 +147,33 @@ pub struct AllocatedDevice {
     /// `None` if the device is
     /// associated with every request in the claim.
     pub request_name: Option<String>,
+    tolerations: Vec<DeviceToleration>,
+}
+
+impl AllocatedDevice {
+    /// Creates an allocated device with no recorded tolerations.
+    #[must_use]
+    pub fn new(pool_name: PoolName, device_name: DeviceName, request_name: Option<String>) -> Self {
+        Self {
+            pool_name,
+            device_name,
+            request_name,
+            tolerations: Vec::new(),
+        }
+    }
+
+    /// Sets the tolerations recorded for this device at allocation time.
+    #[must_use]
+    pub fn with_tolerations(mut self, tolerations: Vec<DeviceToleration>) -> Self {
+        self.tolerations = tolerations;
+        self
+    }
+
+    /// Returns the allocation-time tolerations in the order Kubernetes recorded them.
+    /// The slice is empty when the allocation result carries no tolerations.
+    pub fn tolerations(&self) -> &[DeviceToleration] {
+        &self.tolerations
+    }
 }
 
 /// A claim resolved from a bare [`ClaimRef`] to what the scheduler actually
@@ -481,11 +539,11 @@ mod tests {
                 uid: format!("uid-{name}"),
                 name: name.to_string(),
             },
-            devices: vec![AllocatedDevice {
-                pool_name: "node-0".parse().unwrap(),
-                device_name: device_name.parse().unwrap(),
-                request_name: Some("req-0".to_string()),
-            }],
+            devices: vec![AllocatedDevice::new(
+                "node-0".parse().unwrap(),
+                device_name.parse().unwrap(),
+                Some("req-0".to_string()),
+            )],
         }
     }
 

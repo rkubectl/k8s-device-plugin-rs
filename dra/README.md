@@ -47,6 +47,12 @@ exceed 63 bytes within their total limit, matching Kubernetes subdomain rules.
 Health support no longer needs a Cargo feature; activation still requires
 `DraPlugin::with_resource_health`.
 
+Replace `AllocatedDevice` struct literals with
+`AllocatedDevice::new(pool_name, device_name, request_name)`. The constructor
+starts with an empty toleration list. Use `with_tolerations` when constructing
+an allocation snapshot with recorded tolerations. Add `..` to
+`AllocatedDevice` destructuring patterns that named every field.
+
 ## Kubernetes schema selection
 
 Applications choose exactly one schema in their own manifest:
@@ -178,6 +184,10 @@ kubelet. An empty request-name list means all requests, bounded by the device's
 actual allocation when container metadata is enabled. Local
 allocations with share IDs are rejected before preparation: shared/consumable
 device preparation is not yet supported, including the metadata path.
+
+`AllocatedDevice::tolerations()` exposes the tolerations recorded for that
+allocation result to both preparation hooks. See
+[device taints](../docs/dra-device-taints.md#preparation-time-policy).
 
 Pool names may contain slash-separated DNS subdomains, up to 253 bytes total.
 ResourceSlice names use a bounded stable hash of the complete driver/node/pool
@@ -364,8 +374,8 @@ discovered on demand and does not change the node-driver lifecycle.
 For standard read-only identity and attributes inside consuming containers,
 see [container device metadata](../docs/dra-container-metadata.md). Enable
 `DeviceMetadataOptions::v1beta1()` explicitly and override
-`ClaimPreparer::prepare_with_metadata` to select backend attributes; existing
-preparation APIs and struct literals remain compatible.
+`ClaimPreparer::prepare_with_metadata` to select backend attributes. Wrap each
+`PreparedDevice` in `PreparedDeviceWithMetadata` to attach those attributes.
 
 For the opt-in resource-health protocol, see the standalone
 [`examples/resource_health_reporter.rs`](examples/resource_health_reporter.rs)

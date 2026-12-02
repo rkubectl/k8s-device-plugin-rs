@@ -3,6 +3,7 @@ use kube::client;
 use k8s_device_plugin_test::kube_mock::allocated_claim_status;
 use k8s_device_plugin_test::kube_mock::mock_kube_client;
 use k8s_device_plugin_test::kube_mock::resource_claim;
+use k8s_device_plugin_test::kube_mock::resource_claim_json;
 
 use super::*;
 
@@ -70,6 +71,93 @@ async fn resolve_returns_resolved_claim_for_allocated_claim() {
     assert_eq!(resolved.devices[0].pool_name.as_str(), "node-0");
     assert_eq!(resolved.devices[0].device_name.as_str(), "widget-0");
     assert_eq!(resolved.devices[0].request_name, Some("req-0".to_string()));
+}
+
+#[tokio::test]
+async fn resolve_preserves_allocation_tolerations_per_device() {
+    let (resolver, handle) = mock_resolver();
+    let claim_ref = ClaimRef {
+        namespace: "default".into(),
+        uid: "claim-uid".into(),
+        name: "claim".into(),
+    };
+    let status = json::json!({
+        "allocation": {
+            "devices": {
+                "results": [
+                    {
+                        "driver": "foreign.example.com",
+                        "pool": "pool",
+                        "device": "widget-0",
+                        "request": "diagnostics/preferred",
+                        "tolerations": [{ "key": "example.com/foreign", "operator": "Exists" }]
+                    },
+                    {
+                        "driver": "example.com",
+                        "pool": "pool",
+                        "device": "widget-0",
+                        "request": "diagnostics/preferred",
+                        "tolerations": [
+                            {
+                                "key": "example.com/maintenance",
+                                "operator": "Equal",
+                                "value": "scheduled",
+                                "effect": "NoExecute",
+                                "tolerationSeconds": 30
+                            },
+                            { "operator": "Exists" }
+                        ]
+                    },
+                    {
+                        "driver": "example.com",
+                        "pool": "pool",
+                        "device": "widget-1",
+                        "request": "ordinary"
+                    },
+                    {
+                        "driver": "example.com",
+                        "pool": "pool",
+                        "device": "widget-2",
+                        "request": "ordinary",
+                        "tolerations": []
+                    }
+                ]
+            }
+        }
+    });
+    let server = respond_once(
+        handle,
+        resource_claim_json("claim", "default", "claim-uid", status),
+    );
+
+    let resolved = resolver.resolve(&claim_ref).await.unwrap();
+    server.await.unwrap();
+
+    let [diagnostic, omitted, empty] = resolved.devices.as_slice() else {
+        panic!("expected only the three local allocation results");
+    };
+    assert_eq!(diagnostic.device_name.as_str(), "widget-0");
+    assert_eq!(
+        diagnostic.request_name.as_deref(),
+        Some("diagnostics/preferred")
+    );
+    let [maintenance, wildcard] = diagnostic.tolerations() else {
+        panic!("expected exactly the two local tolerations");
+    };
+    assert_eq!(maintenance.key.as_deref(), Some("example.com/maintenance"));
+    assert_eq!(maintenance.operator.as_deref(), Some("Equal"));
+    assert_eq!(maintenance.value.as_deref(), Some("scheduled"));
+    assert_eq!(maintenance.effect.as_deref(), Some("NoExecute"));
+    assert_eq!(maintenance.toleration_seconds, Some(30));
+    assert_eq!(wildcard.operator.as_deref(), Some("Exists"));
+    assert_eq!(wildcard.key, None);
+    assert_eq!(wildcard.value, None);
+    assert_eq!(wildcard.effect, None);
+    assert_eq!(wildcard.toleration_seconds, None);
+    assert_eq!(omitted.device_name.as_str(), "widget-1");
+    assert!(omitted.tolerations().is_empty());
+    assert_eq!(empty.device_name.as_str(), "widget-2");
+    assert!(empty.tolerations().is_empty());
 }
 
 #[tokio::test]

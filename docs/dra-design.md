@@ -166,7 +166,7 @@ pub trait ResourcePool: Send + Sync {
 /// What NodePrepareResources needs resolved for one already-allocated claim.
 pub struct ResolvedClaim {
     pub claim: ClaimRef,               // namespace/uid/name
-    pub devices: Vec<AllocatedDevice>, // pool_name, device_name, request_name
+    pub devices: Vec<AllocatedDevice>, // identity, request name, allocation tolerations
 }
 
 #[async_trait]
@@ -310,7 +310,9 @@ container runtimes cache CDI specs and won't reliably reload a reused ID.
    The selected advanced-adapter cycle now includes completed opt-in
    [device taints](dra-device-taints.md) and
    [binding conditions](dra-binding-conditions.md), with native acceptance
-   on both pinned profiles. [Workload ResourceClaims](dra-workload-claims.md)
+   on both pinned profiles. Preparation hooks can read each device's recorded
+   allocation-time tolerations through `AllocatedDevice::tolerations()`.
+   [Workload ResourceClaims](dra-workload-claims.md)
    also passed the shared lifecycle on an isolated gated v1.37 profile.
    [Resource-pool status](dra-pool-status.md) now supplies an opt-in client and
    verified controller snapshots on that profile. The four selected adapters

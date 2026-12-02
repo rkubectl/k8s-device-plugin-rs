@@ -272,11 +272,11 @@ mod tests {
     }
 
     fn allocated_device(name: &str) -> AllocatedDevice {
-        AllocatedDevice {
-            pool_name: DEFAULT_POOL_NAME.parse().unwrap(),
-            device_name: name.parse().unwrap(),
-            request_name: Some("accelerator-pair".to_string()),
-        }
+        AllocatedDevice::new(
+            DEFAULT_POOL_NAME.parse().unwrap(),
+            name.parse().unwrap(),
+            Some("accelerator-pair".to_string()),
+        )
     }
 
     #[test]
