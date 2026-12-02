@@ -3,6 +3,8 @@
 
 use futures::StreamExt;
 
+use k8s_device_plugin_dra_core::AllocatedDeviceError;
+
 use super::*;
 
 const DEFAULT_MAX_CONCURRENT_RESOLVES: usize = 16;
@@ -136,27 +138,14 @@ impl ClaimResolver {
             .flatten()
             .filter(|result| result.driver == self.driver_name.as_str())
             .collect::<Vec<_>>();
+        // A local share anywhere in the claim takes precedence over name errors.
         if local.iter().any(|result| result.share_id.is_some()) {
-            return Err(PrepareError::ResolutionFailed(
-                "claim preparation does not yet support device share IDs".to_string(),
-            ));
+            return Err(AllocatedDeviceError::UnsupportedShare.into());
         }
         let devices = local
             .into_iter()
-            .map(|result| {
-                let pool_name = result
-                    .pool
-                    .parse()
-                    .map_err(PrepareError::InvalidAllocatedPool)?;
-                let device_name = result
-                    .device
-                    .parse()
-                    .map_err(PrepareError::InvalidAllocatedDevice)?;
-                let request_name = (!result.request.is_empty()).then(|| result.request.clone());
-                Ok(AllocatedDevice::new(pool_name, device_name, request_name)
-                    .with_tolerations(result.tolerations.clone().unwrap_or_default()))
-            })
-            .collect::<Result<Vec<_>, PrepareError>>()?;
+            .map(AllocatedDevice::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
 
         Ok(ResolvedClaimContext {
             resolved: ResolvedClaim {

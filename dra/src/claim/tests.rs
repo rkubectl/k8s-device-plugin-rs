@@ -74,7 +74,7 @@ async fn resolve_returns_resolved_claim_for_allocated_claim() {
 }
 
 #[tokio::test]
-async fn resolve_preserves_allocation_tolerations_per_device() {
+async fn resolve_preserves_tolerations_and_admin_access_per_device() {
     let (resolver, handle) = mock_resolver();
     let claim_ref = ClaimRef {
         namespace: "default".into(),
@@ -97,6 +97,7 @@ async fn resolve_preserves_allocation_tolerations_per_device() {
                         "pool": "pool",
                         "device": "widget-0",
                         "request": "diagnostics/preferred",
+                        "adminAccess": true,
                         "tolerations": [
                             {
                                 "key": "example.com/maintenance",
@@ -119,6 +120,7 @@ async fn resolve_preserves_allocation_tolerations_per_device() {
                         "pool": "pool",
                         "device": "widget-2",
                         "request": "ordinary",
+                        "adminAccess": false,
                         "tolerations": []
                     }
                 ]
@@ -137,6 +139,7 @@ async fn resolve_preserves_allocation_tolerations_per_device() {
         panic!("expected only the three local allocation results");
     };
     assert_eq!(diagnostic.device_name.as_str(), "widget-0");
+    assert!(diagnostic.admin_access());
     assert_eq!(
         diagnostic.request_name.as_deref(),
         Some("diagnostics/preferred")
@@ -155,8 +158,10 @@ async fn resolve_preserves_allocation_tolerations_per_device() {
     assert_eq!(wildcard.effect, None);
     assert_eq!(wildcard.toleration_seconds, None);
     assert_eq!(omitted.device_name.as_str(), "widget-1");
+    assert!(!omitted.admin_access());
     assert!(omitted.tolerations().is_empty());
     assert_eq!(empty.device_name.as_str(), "widget-2");
+    assert!(!empty.admin_access());
     assert!(empty.tolerations().is_empty());
 }
 
@@ -577,7 +582,7 @@ async fn local_share_rejection_precedes_malformed_identity() {
         uid: "uid".into(),
     };
     let mut status = allocated_claim_status("example.com", "bad//pool", "Bad.Device", "request");
-    status
+    let results = status
         .allocation
         .as_mut()
         .unwrap()
@@ -586,8 +591,15 @@ async fn local_share_rejection_precedes_malformed_identity() {
         .unwrap()
         .results
         .as_mut()
-        .unwrap()[0]
-        .share_id = Some("share".into());
+        .unwrap();
+    results.push(resourcev1::DeviceRequestAllocationResult {
+        driver: "example.com".into(),
+        pool: "pool".into(),
+        device: "widget".into(),
+        request: "request".into(),
+        share_id: Some("share".into()),
+        ..default()
+    });
     let server = respond_once(
         handle,
         resource_claim("claim", "default", "uid", Some(status)),

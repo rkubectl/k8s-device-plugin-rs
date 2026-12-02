@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use k8s_device_plugin_core::Health;
 
 pub use dra::AllocatedDevice;
+pub use dra::AllocatedDeviceError;
 pub use dra::AttributeValue;
 pub use dra::ClaimPreparer;
 pub use dra::ClaimRef;

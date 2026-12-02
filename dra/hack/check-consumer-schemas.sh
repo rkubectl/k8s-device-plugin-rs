@@ -52,9 +52,18 @@ fn main() {
         name: "claim".into(),
         uid: "claim-uid".into(),
     };
-    let allocated = k8s_device_plugin::AllocatedDevice::new(
-        "pool".parse().unwrap(), "device".parse().unwrap(), Some("request".into()),
-    );
+    let result = resourcev1::DeviceRequestAllocationResult {
+        pool: "pool".into(),
+        device: "device".into(),
+        request: "request".into(),
+        admin_access: Some(true),
+        ..Default::default()
+    };
+    let allocated = k8s_device_plugin::AllocatedDevice::try_from(&result).unwrap();
+    let owned: Result<_, k8s_device_plugin::AllocatedDeviceError> =
+        k8s_device_plugin::AllocatedDevice::try_from(result);
+    assert_eq!(owned.unwrap(), allocated);
+    assert!(allocated.admin_access());
     let _: &[resourcev1::DeviceToleration] = allocated.tolerations();
     let (client, _handle) = k8s_device_plugin_test::kube_mock::mock_kube_client();
     let _: kube::Api<resourcev1::ResourceClaim> =

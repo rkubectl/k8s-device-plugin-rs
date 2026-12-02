@@ -55,6 +55,11 @@ an allocation snapshot with recorded tolerations. Add `..` to
 `AllocatedDevice` and `ResolvedClaim` implement `PartialEq` and drop `Eq`
 because they carry Kubernetes' generated `DeviceToleration` values.
 
+To restore from listed claims, select your driver's allocation results and call
+`AllocatedDevice::try_from(result)?` for each result. The same conversion serves
+the resolver. Pass an owned result to move its fields, or borrow it to retain
+the original. The conversion checks pool and device names and rejects share IDs.
+
 ## Kubernetes schema selection
 
 Applications choose exactly one schema in their own manifest:
@@ -188,7 +193,9 @@ allocations with share IDs are rejected before preparation: shared/consumable
 device preparation is not yet supported, including the metadata path.
 
 `AllocatedDevice::tolerations()` exposes the tolerations recorded for that
-allocation result to both preparation hooks. See
+allocation result to both preparation hooks. `AllocatedDevice::admin_access()`
+reports whether Kubernetes granted administrative access for that allocation.
+An omitted or false `adminAccess` field yields `false`. See
 [device taints](../docs/dra-device-taints.md#preparation-time-policy).
 
 Pool names may contain slash-separated DNS subdomains, up to 253 bytes total.

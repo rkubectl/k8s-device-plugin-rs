@@ -10,6 +10,8 @@ pub use k8s_device_plugin_dra_core as dra_core;
 #[cfg(feature = "dra")]
 pub use k8s_device_plugin_dra_core::AllocatedDevice;
 #[cfg(feature = "dra")]
+pub use k8s_device_plugin_dra_core::AllocatedDeviceError;
+#[cfg(feature = "dra")]
 pub use k8s_device_plugin_dra_core::AttributeValue;
 #[cfg(feature = "dra")]
 pub use k8s_device_plugin_dra_core::ClaimPreparer;

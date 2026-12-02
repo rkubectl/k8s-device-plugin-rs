@@ -118,10 +118,11 @@ pub struct AllocatedDevice {
     /// associated with every request in the claim.
     pub request_name: Option<String>,
     tolerations: Vec<resourcev1::DeviceToleration>,
+    admin_access: bool,
 }
 
 impl AllocatedDevice {
-    /// Creates an allocated device with no recorded tolerations.
+    /// Creates an ordinary allocation with no recorded tolerations.
     #[must_use]
     pub fn new(pool_name: PoolName, device_name: DeviceName, request_name: Option<String>) -> Self {
         Self {
@@ -129,6 +130,7 @@ impl AllocatedDevice {
             device_name,
             request_name,
             tolerations: Vec::new(),
+            admin_access: false,
         }
     }
 
@@ -143,6 +145,77 @@ impl AllocatedDevice {
     /// The slice is empty when the allocation result carries no tolerations.
     pub fn tolerations(&self) -> &[resourcev1::DeviceToleration] {
         &self.tolerations
+    }
+
+    /// Whether Kubernetes allocated this device for administrative access.
+    pub fn admin_access(&self) -> bool {
+        self.admin_access
+    }
+
+    fn try_from_allocation(
+        pool: String,
+        device: String,
+        request: String,
+        tolerations: Option<Vec<resourcev1::DeviceToleration>>,
+        admin_access: Option<bool>,
+        shared: bool,
+    ) -> Result<Self, AllocatedDeviceError> {
+        if shared {
+            return Err(AllocatedDeviceError::UnsupportedShare);
+        }
+        Ok(Self {
+            pool_name: pool.try_into()?,
+            device_name: device.try_into()?,
+            request_name: (!request.is_empty()).then_some(request),
+            tolerations: tolerations.unwrap_or_default(),
+            admin_access: admin_access.unwrap_or_default(),
+        })
+    }
+}
+
+/// A Kubernetes allocation result could not be represented as an [`AllocatedDevice`].
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum AllocatedDeviceError {
+    #[error("invalid allocated pool: {0}")]
+    InvalidPool(#[from] PoolNameError),
+    #[error("invalid allocated device: {0}")]
+    InvalidDevice(#[from] DeviceNameError),
+    #[error("claim preparation does not yet support device share IDs")]
+    UnsupportedShare,
+}
+
+/// Copies the fields describing an allocation. Callers select results for
+/// their own driver before converting.
+impl TryFrom<&resourcev1::DeviceRequestAllocationResult> for AllocatedDevice {
+    type Error = AllocatedDeviceError;
+
+    fn try_from(result: &resourcev1::DeviceRequestAllocationResult) -> Result<Self, Self::Error> {
+        Self::try_from_allocation(
+            result.pool.clone(),
+            result.device.clone(),
+            result.request.clone(),
+            result.tolerations.clone(),
+            result.admin_access,
+            result.share_id.is_some(),
+        )
+    }
+}
+
+/// Moves the fields describing an allocation. Callers select results for
+/// their own driver before converting.
+impl TryFrom<resourcev1::DeviceRequestAllocationResult> for AllocatedDevice {
+    type Error = AllocatedDeviceError;
+
+    fn try_from(result: resourcev1::DeviceRequestAllocationResult) -> Result<Self, Self::Error> {
+        Self::try_from_allocation(
+            result.pool,
+            result.device,
+            result.request,
+            result.tolerations,
+            result.admin_access,
+            result.share_id.is_some(),
+        )
     }
 }
 
@@ -233,6 +306,16 @@ pub enum PrepareError {
     /// object than kubelet meant).
     #[error("failed to resolve claim: {0}")]
     ResolutionFailed(String),
+}
+
+impl From<AllocatedDeviceError> for PrepareError {
+    fn from(error: AllocatedDeviceError) -> Self {
+        match error {
+            AllocatedDeviceError::InvalidPool(error) => Self::InvalidAllocatedPool(error),
+            AllocatedDeviceError::InvalidDevice(error) => Self::InvalidAllocatedDevice(error),
+            AllocatedDeviceError::UnsupportedShare => Self::ResolutionFailed(error.to_string()),
+        }
+    }
 }
 
 /// Prepares and unprepares the devices a scheduler has allocated to
@@ -515,6 +598,45 @@ mod tests {
                 Some("req-0".to_string()),
             )],
         }
+    }
+
+    #[test]
+    fn owned_and_borrowed_allocation_conversions_agree() {
+        let result = resourcev1::DeviceRequestAllocationResult {
+            pool: "node-0/pool".into(),
+            device: "widget-0".into(),
+            admin_access: Some(true),
+            tolerations: Some(vec![resourcev1::DeviceToleration {
+                key: Some("example.com/diagnostics".into()),
+                operator: Some("Exists".into()),
+                ..default()
+            }]),
+            ..default()
+        };
+        let borrowed = AllocatedDevice::try_from(&result).unwrap();
+        assert_eq!(borrowed.request_name, None);
+        assert!(borrowed.admin_access());
+        assert_eq!(
+            borrowed.tolerations(),
+            result.tolerations.as_deref().unwrap()
+        );
+        assert_eq!(AllocatedDevice::try_from(result), Ok(borrowed));
+    }
+
+    #[test]
+    fn both_allocation_conversions_reject_unrepresentable_shares() {
+        let shared = resourcev1::DeviceRequestAllocationResult {
+            share_id: Some("share".into()),
+            ..default()
+        };
+        assert_eq!(
+            AllocatedDevice::try_from(&shared),
+            Err(AllocatedDeviceError::UnsupportedShare)
+        );
+        assert_eq!(
+            AllocatedDevice::try_from(shared),
+            Err(AllocatedDeviceError::UnsupportedShare)
+        );
     }
 
     #[tokio::test]
