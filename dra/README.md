@@ -52,6 +52,8 @@ Replace `AllocatedDevice` struct literals with
 starts with an empty toleration list. Use `with_tolerations` when constructing
 an allocation snapshot with recorded tolerations. Add `..` to
 `AllocatedDevice` destructuring patterns that named every field.
+`AllocatedDevice` and `ResolvedClaim` implement `PartialEq` and drop `Eq`
+because they carry Kubernetes' generated `DeviceToleration` values.
 
 ## Kubernetes schema selection
 

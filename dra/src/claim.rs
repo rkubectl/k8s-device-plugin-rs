@@ -153,15 +153,8 @@ impl ClaimResolver {
                     .parse()
                     .map_err(PrepareError::InvalidAllocatedDevice)?;
                 let request_name = (!result.request.is_empty()).then(|| result.request.clone());
-                let tolerations = result
-                    .tolerations
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .map(Into::into)
-                    .collect::<Vec<_>>();
                 Ok(AllocatedDevice::new(pool_name, device_name, request_name)
-                    .with_tolerations(tolerations))
+                    .with_tolerations(result.tolerations.clone().unwrap_or_default()))
             })
             .collect::<Result<Vec<_>, PrepareError>>()?;
 

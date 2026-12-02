@@ -13,7 +13,6 @@ pub use dra::DeviceBinding;
 pub use dra::DeviceCounterConsumption;
 pub use dra::DeviceTaint;
 pub use dra::DeviceTaintEffect;
-pub use dra::DeviceToleration;
 pub use dra::DraDeviceHealth;
 pub use dra::DraDriver;
 pub use dra::InventoryDevice;

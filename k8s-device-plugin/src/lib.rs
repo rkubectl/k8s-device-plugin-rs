@@ -38,8 +38,6 @@ pub use k8s_device_plugin_dra_core::DeviceTaint;
 #[cfg(feature = "dra")]
 pub use k8s_device_plugin_dra_core::DeviceTaintEffect;
 #[cfg(feature = "dra")]
-pub use k8s_device_plugin_dra_core::DeviceToleration;
-#[cfg(feature = "dra")]
 pub use k8s_device_plugin_dra_core::DraDeviceHealth;
 #[cfg(feature = "dra")]
 pub use k8s_device_plugin_dra_core::DraDriver;
