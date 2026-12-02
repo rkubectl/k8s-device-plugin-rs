@@ -488,9 +488,8 @@ impl<T: ResourceHealthReporter + ?Sized> ResourceHealthReporter for Arc<T> {
 
 /// Projects a device for inventory publication. Informational `health` has no
 /// representation here; it does not control publication or allocated health.
-impl From<PoolDevice> for k8s_openapi::api::resource::v1::Device {
+impl From<PoolDevice> for resourcev1::Device {
     fn from(device: PoolDevice) -> Self {
-        use k8s_openapi::api::resource::v1 as resourcev1;
         let attributes = (!device.attributes.is_empty()).then(|| {
             device
                 .attributes

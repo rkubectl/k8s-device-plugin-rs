@@ -103,6 +103,12 @@ impl DeviceTaintEffect {
     }
 }
 
+impl fmt::Display for DeviceTaintEffect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.as_str().fmt(f)
+    }
+}
+
 /// An explicit backend policy for a device, independent of health reporting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]

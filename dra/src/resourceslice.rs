@@ -66,7 +66,7 @@ fn inventory_device_to_wire(
             Ok(resourcev1::DeviceTaint {
                 key: taint.key,
                 value: (!taint.value.is_empty()).then_some(taint.value),
-                effect: taint.effect.as_str().to_string(),
+                effect: taint.effect.to_string(),
                 time_added,
             })
         })

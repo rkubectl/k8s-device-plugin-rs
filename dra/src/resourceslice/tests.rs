@@ -1,6 +1,9 @@
 use http_body_util::BodyExt;
 use kube::client;
 
+use k8s_device_plugin_dra_core::DeviceTaint;
+use k8s_device_plugin_dra_core::DeviceTaintEffect;
+
 use k8s_device_plugin_test::kube_mock::MockKubeHandle;
 use k8s_device_plugin_test::kube_mock::device;
 use k8s_device_plugin_test::kube_mock::mock_kube_client;
@@ -579,8 +582,6 @@ impl ResourcePool for TaintedInventory {
 }
 
 fn tainted_widget() -> InventoryDevice {
-    use k8s_device_plugin_dra_core::DeviceTaint;
-    use k8s_device_plugin_dra_core::DeviceTaintEffect;
     InventoryDevice::new(PoolDevice::new("widget-0".parse().unwrap())).with_taint(DeviceTaint::new(
         "example.com/maintenance",
         DeviceTaintEffect::NoSchedule,
@@ -620,8 +621,6 @@ fn tainted_slice(effect: &str) -> resourcev1::ResourceSlice {
 
 #[test]
 fn taint_conversion_preserves_effects_values_and_explicit_times() {
-    use k8s_device_plugin_dra_core::DeviceTaint;
-    use k8s_device_plugin_dra_core::DeviceTaintEffect;
     for effect in [
         DeviceTaintEffect::None,
         DeviceTaintEffect::NoSchedule,
@@ -642,8 +641,6 @@ fn taint_conversion_preserves_effects_values_and_explicit_times() {
 
 #[test]
 fn invalid_taints_are_rejected_before_publication() {
-    use k8s_device_plugin_dra_core::DeviceTaint;
-    use k8s_device_plugin_dra_core::DeviceTaintEffect;
     let duplicate = tainted_widget().with_taint(DeviceTaint::new(
         "example.com/maintenance",
         DeviceTaintEffect::NoSchedule,
@@ -727,8 +724,6 @@ async fn defaulted_taint_time_and_empty_value_do_not_republish() {
 
 #[tokio::test]
 async fn changing_a_taint_effect_gets_a_new_time_and_generation() {
-    use k8s_device_plugin_dra_core::DeviceTaint;
-    use k8s_device_plugin_dra_core::DeviceTaintEffect;
     let desired = InventoryDevice::new(PoolDevice::new("widget-0".parse().unwrap())).with_taint(
         DeviceTaint::new("example.com/maintenance", DeviceTaintEffect::NoExecute),
     );
@@ -788,8 +783,6 @@ async fn removing_a_taint_is_published_with_next_generation() {
 
 #[tokio::test]
 async fn taint_reordering_does_not_advance_generation() {
-    use k8s_device_plugin_dra_core::DeviceTaint;
-    use k8s_device_plugin_dra_core::DeviceTaintEffect;
     let desired = tainted_widget().with_taint(DeviceTaint::new(
         "example.com/diagnostic",
         DeviceTaintEffect::None,
