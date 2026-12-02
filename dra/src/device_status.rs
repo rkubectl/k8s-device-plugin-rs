@@ -1,5 +1,7 @@
 //! Driver-owned `ResourceClaim.status.devices` publication.
 
+use std::collections::btree_map;
+
 use k8s_openapi::Resource as _;
 use k8s_openapi::apimachinery::pkg::runtime;
 
@@ -71,7 +73,8 @@ impl ClaimDeviceStatus {
     fn into_kubernetes(
         self,
         driver_name: &str,
-    ) -> Result<resourcev1::AllocatedDeviceStatus, ClaimDeviceStatusError> {
+    ) -> Result<(ClaimDeviceStatusKey, resourcev1::AllocatedDeviceStatus), ClaimDeviceStatusError>
+    {
         let key = self.key();
         if self
             .conditions
@@ -81,21 +84,19 @@ impl ClaimDeviceStatus {
             return Err(ClaimDeviceStatusError::TooManyConditions(key));
         }
 
-        let data = self
-            .data
-            .map(|data| {
-                let raw = json::to_vec(&data).map_err(ClaimDeviceStatusError::SerializeData)?;
-                if raw.len() > MAX_DATA_BYTES {
-                    return Err(ClaimDeviceStatusError::DataTooLarge {
-                        device: key.clone(),
-                        bytes: raw.len(),
-                    });
-                }
-                Ok(runtime::RawExtension(data))
-            })
-            .transpose()?;
+        let data = if let Some(data) = self.data {
+            let bytes = json::to_vec(&data)
+                .map_err(ClaimDeviceStatusError::SerializeData)?
+                .len();
+            if bytes > MAX_DATA_BYTES {
+                return Err(ClaimDeviceStatusError::DataTooLarge { device: key, bytes });
+            }
+            Some(runtime::RawExtension(data))
+        } else {
+            None
+        };
 
-        Ok(resourcev1::AllocatedDeviceStatus {
+        let status = resourcev1::AllocatedDeviceStatus {
             conditions: self.conditions,
             data,
             device: self.device_name.into_string(),
@@ -103,7 +104,8 @@ impl ClaimDeviceStatus {
             network_data: self.network_data,
             pool: self.pool_name.into_string(),
             share_id: self.share_id,
-        })
+        };
+        Ok((key, status))
     }
 }
 
@@ -478,10 +480,15 @@ impl ClaimDeviceStatusPublisher {
     > {
         let mut desired = BTreeMap::new();
         for status in statuses {
-            let key = status.key();
-            let kubernetes_status = status.into_kubernetes(&self.driver_name)?;
-            if desired.insert(key.clone(), kubernetes_status).is_some() {
-                return Err(ClaimDeviceStatusError::DuplicateDeviceStatus(key));
+            let (key, status) = status.into_kubernetes(&self.driver_name)?;
+            match desired.entry(key) {
+                btree_map::Entry::Vacant(entry) => {
+                    entry.insert(status);
+                }
+                btree_map::Entry::Occupied(entry) => {
+                    let (key, _) = entry.remove_entry();
+                    return Err(ClaimDeviceStatusError::DuplicateDeviceStatus(key));
+                }
             }
         }
         Ok(desired)
@@ -786,7 +793,37 @@ mod tests {
 
         assert!(matches!(
             duplicate,
-            Err(ClaimDeviceStatusError::DuplicateDeviceStatus(_))
+            Err(ClaimDeviceStatusError::DuplicateDeviceStatus(key)) if key == status().key()
+        ));
+    }
+
+    #[tokio::test]
+    async fn status_validation_errors_precede_duplicate_check() {
+        let (client, _handle) = mock_kube_client();
+        let publisher = ClaimDeviceStatusPublisher::new(client, DRIVER.parse().unwrap());
+        let valid = ClaimDeviceStatus {
+            share_id: Some("share-0".into()),
+            ..status()
+        };
+        let key = valid.key();
+        let mut invalid = ClaimDeviceStatus {
+            conditions: Some(vec![attached_condition(); 9]),
+            // The enclosing JSON quotes add two bytes.
+            data: Some(json::Value::String("x".repeat(MAX_DATA_BYTES - 1))),
+            ..valid.clone()
+        };
+        let result = publisher.desired_statuses([valid.clone(), invalid.clone()]);
+        assert!(matches!(
+            result,
+            Err(ClaimDeviceStatusError::TooManyConditions(device)) if device == key
+        ));
+
+        invalid.conditions = None;
+        let result = publisher.desired_statuses([valid, invalid]);
+        assert!(matches!(
+            result,
+            Err(ClaimDeviceStatusError::DataTooLarge { device, bytes })
+                if device == key && bytes == MAX_DATA_BYTES + 1
         ));
     }
 
@@ -1245,17 +1282,21 @@ mod tests {
         ));
     }
 
-    fn ready_device_status() -> json::Value {
-        let mut status =
-            ClaimDeviceStatus::new("widget-pool".parse().unwrap(), "widget-0".parse().unwrap());
-        status.conditions = Some(vec![metav1::Condition {
+    fn attached_condition() -> metav1::Condition {
+        metav1::Condition {
             type_: "dra.example.com/Attached".into(),
             status: "True".into(),
             reason: "Attached".into(),
             message: "ready".into(),
             last_transition_time: metav1::Time("2026-10-23T10:00:00Z".parse().unwrap()),
             observed_generation: None,
-        }]);
+        }
+    }
+
+    fn ready_device_status() -> json::Value {
+        let mut status =
+            ClaimDeviceStatus::new("widget-pool".parse().unwrap(), "widget-0".parse().unwrap());
+        status.conditions = Some(vec![attached_condition()]);
         status.data = Some(json::json!({"phase": "old"}));
         status.network_data = Some(resourcev1::NetworkDeviceData {
             interface_name: Some("eth-test".into()),
@@ -1263,7 +1304,8 @@ mod tests {
         });
         // These tests mutate null/omitted fields and compare serialized merge
         // patches, so convert the valid typed fixture at the wire boundary.
-        json::to_value(status.into_kubernetes(DRIVER).unwrap()).unwrap()
+        let (_, status) = status.into_kubernetes(DRIVER).unwrap();
+        json::to_value(status).unwrap()
     }
 
     async fn patch_json(request: http::Request<client::Body>) -> json::Value {
