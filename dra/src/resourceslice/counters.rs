@@ -21,17 +21,17 @@ fn counters_to_wire(
             "counter maps must contain 1 to 32 counters",
         ));
     }
-    counters
+    Ok(counters
         .into_iter()
         .map(|(name, quantity)| {
-            Ok((
+            (
                 name.into_string(),
                 resourcev1::Counter {
                     value: quantity.into(),
                 },
-            ))
+            )
         })
-        .collect()
+        .collect())
 }
 
 pub(super) fn counter_sets_to_wire(
