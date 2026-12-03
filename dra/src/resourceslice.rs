@@ -576,7 +576,7 @@ fn pool_generation(
 ) -> kube::Result<i64> {
     let expected = desired
         .iter()
-        .map(|(name, slice)| (name, canonicalize_slice_spec(slice.spec.clone())))
+        .map(|(name, slice)| (name, &slice.spec))
         .collect::<BTreeMap<_, _>>();
     let generations = existing
         .iter()
@@ -586,10 +586,11 @@ fn pool_generation(
         && existing.len() == expected.len()
         && generations.len() == 1
         && existing.iter().all(|(name, slice)| {
-            expected.get(*name).is_some_and(|desired| {
-                let mut current = canonicalize_slice_spec(slice.spec.clone());
+            expected.get(*name).is_some_and(|&desired| {
+                let mut current = slice.spec.clone();
                 current.pool.generation = desired.pool.generation;
                 current == *desired
+                    || canonicalize_slice_spec(current) == canonicalize_slice_spec(desired.clone())
             })
         });
     if unchanged && let Some(generation) = generations.first() {
