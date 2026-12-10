@@ -1,0 +1,60 @@
+apiVersion: resource.k8s.io/v1
+kind: DeviceClass
+metadata:
+  name: dra-example-opaque-config
+spec:
+  selectors:
+    - cel:
+        expression: device.driver == "dra.example.com"
+  config:
+    - opaque:
+        driver: dra.example.com
+        parameters:
+          profile: batch
+---
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaim
+metadata:
+  name: dra-example-opaque-config
+  namespace: k8s-device-plugin-dra-example
+spec:
+  devices:
+    requests:
+      - name: widget
+        firstAvailable:
+          - name: configured
+            deviceClassName: dra-example-opaque-config
+    config:
+      - requests: [widget]
+        opaque:
+          driver: dra.example.com
+          parameters:
+            profile: interactive
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: dra-example-opaque-config-consumer
+  namespace: k8s-device-plugin-dra-example
+spec:
+  restartPolicy: Never
+  containers:
+    - name: consumer
+      image: busybox:1.37
+      imagePullPolicy: IfNotPresent
+      command:
+        - sh
+        - -ec
+        - |
+          test "$DRA_E2E_DEVICE" = "widget-0"
+          test "$DRA_E2E_PROFILE_widget_0" = "interactive"
+          echo "DRA_E2E_DEVICE=$DRA_E2E_DEVICE"
+          echo "DRA_E2E_PROFILE_widget_0=$DRA_E2E_PROFILE_widget_0"
+          sleep 3600
+      resources:
+        claims:
+          - name: widget
+            request: widget
+  resourceClaims:
+    - name: widget
+      resourceClaimName: dra-example-opaque-config

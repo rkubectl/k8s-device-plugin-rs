@@ -19,12 +19,14 @@ use std::env;
 use std::io;
 
 use async_trait::async_trait;
+use serde::Deserialize;
 use serde_json as json;
 
 use k8s_device_plugin_dra::ClaimDeviceStatus;
 use k8s_device_plugin_dra::ClaimDeviceStatusPublisher;
 use k8s_device_plugin_dra::DeviceMetadataOptions;
 use k8s_device_plugin_dra::DraPlugin;
+use k8s_device_plugin_dra_core::AllocatedDevice;
 use k8s_device_plugin_dra_core::ClaimPreparer;
 use k8s_device_plugin_dra_core::ClaimRef;
 use k8s_device_plugin_dra_core::CounterName;
@@ -62,12 +64,58 @@ const DEFAULT_DEVICE_NAMES: &str = "widget-0";
 const CDI_SPEC_DIR: &str = "/var/run/cdi";
 const CDI_SPEC_PATH: &str = "/var/run/cdi/dra-example.json";
 const CDI_KIND: &str = "dra.example.com/widget";
+const CDI_PROFILE_SPEC_PATH: &str = "/var/run/cdi/dra-example-profiles.json";
+const CDI_PROFILE_KIND: &str = "dra.example.com/widget-profile";
 
 fn cdi_device_id(device_name: &str) -> String {
     format!("{CDI_KIND}={device_name}")
 }
 
-async fn write_cdi_spec(devices: &[PoolDevice], metadata: bool) -> io::Result<()> {
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum WidgetProfile {
+    Batch,
+    Interactive,
+}
+
+impl WidgetProfile {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Batch => "batch",
+            Self::Interactive => "interactive",
+        }
+    }
+
+    fn cdi_name(self, device_name: &str) -> String {
+        format!("{device_name}-{}", self.as_str())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WidgetConfig {
+    profile: WidgetProfile,
+}
+
+impl WidgetConfig {
+    fn for_device(device: &AllocatedDevice) -> Result<Option<Self>, PrepareError> {
+        // For this fixture, the last claim profile wins over the last class profile.
+        let newest_first = || device.opaque_configs().rev();
+        let config = newest_first()
+            .find(|config| config.source == "FromClaim")
+            .or_else(|| newest_first().find(|config| config.source == "FromClass"))
+            .and_then(|config| config.opaque.as_ref());
+        config
+            .map(|opaque| {
+                Self::deserialize(&opaque.parameters.0).map_err(|_| {
+                    PrepareError::HookFailed("invalid widget profile configuration".into())
+                })
+            })
+            .transpose()
+    }
+}
+
+async fn write_cdi_specs(devices: &[PoolDevice], metadata: bool) -> io::Result<()> {
     let spec = cdi::Spec {
         cdi_version: "0.8.0",
         kind: CDI_KIND.into(),
@@ -92,10 +140,33 @@ async fn write_cdi_spec(devices: &[PoolDevice], metadata: bool) -> io::Result<()
             })
             .collect(),
     };
+    let profiles = cdi::Spec {
+        cdi_version: "0.8.0",
+        kind: CDI_PROFILE_KIND.into(),
+        devices: devices
+            .iter()
+            .flat_map(|device| {
+                [WidgetProfile::Batch, WidgetProfile::Interactive].map(|profile| cdi::Device {
+                    name: profile.cdi_name(&device.name),
+                    container_edits: cdi::ContainerEdits {
+                        env: vec![format!(
+                            "DRA_E2E_PROFILE_{}={}",
+                            device.name.replace('-', "_"),
+                            profile.as_str(),
+                        )],
+                        ..default()
+                    },
+                })
+            })
+            .collect(),
+    };
 
     tokio::fs::create_dir_all(CDI_SPEC_DIR).await?;
-    let encoded = json::to_vec_pretty(&spec).map_err(io::Error::other)?;
-    tokio::fs::write(CDI_SPEC_PATH, encoded).await
+    for (path, spec) in [(CDI_SPEC_PATH, spec), (CDI_PROFILE_SPEC_PATH, profiles)] {
+        let encoded = json::to_vec_pretty(&spec).map_err(io::Error::other)?;
+        tokio::fs::write(path, encoded).await?;
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -263,11 +334,18 @@ impl ClaimPreparer for StaticDraDriver {
                             device.pool_name, device.device_name
                         )));
                     }
+                    let mut cdi_device_ids = vec![cdi_device_id(&device.device_name)];
+                    if let Some(config) = WidgetConfig::for_device(device)? {
+                        cdi_device_ids.push(format!(
+                            "{CDI_PROFILE_KIND}={}",
+                            config.profile.cdi_name(&device.device_name),
+                        ));
+                    }
                     Ok(PreparedDevice {
                         request_names: device.request_name.clone().into_iter().collect(),
                         pool_name: device.pool_name.clone(),
                         device_name: device.device_name.clone(),
-                        cdi_device_ids: vec![cdi_device_id(&device.device_name)],
+                        cdi_device_ids,
                     })
                 })
                 .collect::<Result<Vec<_>, _>>();
@@ -424,7 +502,7 @@ async fn main() -> io::Result<()> {
     if driver.devices.is_empty() {
         tracing::warn!("no DEVICE_NAMES configured -- publishing an empty ResourceSlice");
     }
-    write_cdi_spec(&driver.devices, metadata_enabled).await?;
+    write_cdi_specs(&driver.devices, metadata_enabled).await?;
     tracing::info!(
         %driver_name,
         %pool_name,

@@ -166,7 +166,7 @@ pub trait ResourcePool: Send + Sync {
 /// What NodePrepareResources needs resolved for one already-allocated claim.
 pub struct ResolvedClaim {
     pub claim: ClaimRef,               // namespace/uid/name
-    pub devices: Vec<AllocatedDevice>, // identity, request name, allocation tolerations
+    pub devices: Vec<AllocatedDevice>, // identity, request name, allocation policy and config
 }
 
 #[async_trait]
@@ -227,7 +227,12 @@ container runtimes cache CDI specs and won't reliably reload a reused ID.
   `ClaimPreparer::prepare`. `DraPlugin::with_max_concurrent_resolves` sets the
   per-RPC read bound (default 16, minimum 1), and `with_claim_retry_policy`
   sets transient read attempts and delay (default 3 and 50 ms; attempts minimum
-  1, zero delay allowed).
+  1, zero delay allowed). From the same UID-checked claim read, the resolver
+  selects opaque configuration by driver and allocated request. Matching
+  entries retain their source and order on `AllocatedDevice::opaque_configs()`.
+  The backend owns schema validation and precedence. See the
+  [driver guide](../dra/README.md#opaque-device-configuration) for matching rules
+  and [the live fixture](../dra/README.md#opaque-configuration-smoke).
 - **`ResourceSlicePublisher`** — lists the local driver's current slices,
   derives the complete desired inventory from `ResourcePool::snapshot()`, and
   reconciles it authoritatively. Pools are split at 128 devices per slice;

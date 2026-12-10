@@ -212,6 +212,25 @@ from DRA publication or scheduling. Omit unavailable devices from inventory or
 use explicit device taints; allocated-device health uses the independent
 reporter below.
 
+### Opaque device configuration
+
+In `ClaimPreparer::prepare` or `prepare_with_metadata`, call
+`opaque_configs()` on each `AllocatedDevice` to read its allocation-time
+configuration. The resolver selects opaque entries for the local driver from
+`ResourceClaim.status.allocation.devices.config`. Entries with omitted or empty
+`requests` apply to every allocated device. A selector such as `widget` also
+matches `widget/configured`, and a selector such as `widget/configured` matches
+that subrequest exactly. Devices without a recorded request receive only
+unscoped entries.
+
+Each entry retains its `FromClass` or `FromClaim` source, request selectors,
+and raw `opaque.parameters` in the order Kubernetes recorded the entries.
+The backend defines the parameter schema, validates values, and decides how to
+combine sources. The [minimal driver](examples/minimal_driver.rs) decodes a
+typed widget profile and prefers the last claim profile, falling back to the
+last class profile. It returns a supplemental CDI device ID for the selected
+profile and reports an invalid profile as a per-claim preparation error.
+
 ### ResourceClaim device status
 
 `ClaimDeviceStatusPublisher` is an explicit backend API for durable,
@@ -483,6 +502,21 @@ CDI specification, then deletes the consumer. Inspect the DaemonSet log for
 `preparing DRA claim` and `unpreparing DRA claim` to see the corresponding
 kubelet RPCs. The script removes all of its fixture objects on exit.
 
+#### Opaque configuration smoke
+
+With the same DaemonSet ready, run:
+
+```sh
+KUBE_CONTEXT=<context> dra/hack/e2e-opaque-config.sh
+```
+
+The [fixture](hack/e2e-opaque-config.yaml) sets a `batch` class profile and an
+`interactive` claim profile scoped to the `widget` request. Kubernetes selects
+`widget/configured` from `firstAvailable`. The consumer checks the ordinary
+device marker and `DRA_E2E_PROFILE_widget_0=interactive` before reporting
+success. The serial matrix runs this check on both supported Kubernetes
+versions.
+
 #### Kubernetes v1.37 extended-resource smoke
 
 Kubernetes v1.37 makes DRA extended-resource allocation stable. A
@@ -561,10 +595,10 @@ The task builds the linux/arm64 fixture image once using the canonical
 build and import, avoiding a stale short-name alias in the host store. It
 starts each profile in
 turn, imports the image, applies and restarts the validation DaemonSet, waits
-for rollout, and invokes the core smoke fixture. The v1.37 profile also runs
-the extended-resource smoke fixture. It verifies that each server is the
-expected patch version and has Rosetta disabled. Apple Container can assign a
-fresh guest IP on restart. Every start, including an already-running VM and
+for rollout, and runs the standard fixtures, including opaque configuration.
+The v1.37 profile also runs the extended-resource fixture. The matrix verifies
+each server's patch version and that Rosetta is disabled. Apple Container can
+assign a fresh guest IP on restart. Every start, including an already-running VM and
 baseline restoration, goes through `container k8s-versioned start --name`.
 The maintained helper validates the native profile, repairs the guest
 `admin.conf` endpoint, reconciles kube-proxy's endpoint, waits for stable node

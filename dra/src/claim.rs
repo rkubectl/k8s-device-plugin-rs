@@ -130,9 +130,8 @@ impl ClaimResolver {
             .allocation()
             .ok_or_else(|| PrepareError::ClaimNotAllocated(claim_ref.clone()))?;
 
-        let local = allocation
-            .devices
-            .as_ref()
+        let allocation_devices = allocation.devices.as_ref();
+        let local = allocation_devices
             .and_then(|devices| devices.results.as_ref())
             .into_iter()
             .flatten()
@@ -142,9 +141,24 @@ impl ClaimResolver {
         if local.iter().any(|result| result.share_id.is_some()) {
             return Err(AllocatedDeviceError::UnsupportedShare.into());
         }
+        let configs = allocation_devices
+            .and_then(|devices| devices.config.as_ref())
+            .into_iter()
+            .flatten()
+            .filter(|config| {
+                config
+                    .opaque
+                    .as_ref()
+                    .is_some_and(|opaque| opaque.driver == self.driver_name.as_str())
+            })
+            .cloned()
+            .map(Arc::new)
+            .collect::<Vec<_>>();
         let devices = local
             .into_iter()
-            .map(AllocatedDevice::try_from)
+            .map(|result| {
+                AllocatedDevice::try_from(result).map(|device| device.with_opaque_configs(&configs))
+            })
             .collect::<Result<Vec<_>, _>>()?;
 
         Ok(ResolvedClaimContext {

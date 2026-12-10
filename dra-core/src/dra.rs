@@ -109,7 +109,7 @@ pub struct ClaimRef {
 
 /// One device the scheduler allocated to a claim, as recorded in
 /// `ResourceClaim.status.allocation.devices`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct AllocatedDevice {
     pub pool_name: PoolName,
     pub device_name: DeviceName,
@@ -119,6 +119,20 @@ pub struct AllocatedDevice {
     pub request_name: Option<String>,
     tolerations: Vec<resourcev1::DeviceToleration>,
     admin_access: bool,
+    opaque_configs: Vec<Arc<resourcev1::DeviceAllocationConfiguration>>,
+}
+
+impl fmt::Debug for AllocatedDevice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AllocatedDevice")
+            .field("pool_name", &self.pool_name)
+            .field("device_name", &self.device_name)
+            .field("request_name", &self.request_name)
+            .field("tolerations", &self.tolerations)
+            .field("admin_access", &self.admin_access)
+            .field("opaque_config_count", &self.opaque_configs.len())
+            .finish()
+    }
 }
 
 impl AllocatedDevice {
@@ -131,6 +145,7 @@ impl AllocatedDevice {
             request_name,
             tolerations: Vec::new(),
             admin_access: false,
+            opaque_configs: Vec::new(),
         }
     }
 
@@ -152,6 +167,42 @@ impl AllocatedDevice {
         self.admin_access
     }
 
+    /// Attaches applicable allocation-time opaque configuration in input order.
+    /// Callers first select entries for their own driver. An empty request list
+    /// applies to every device. A main request name also covers its subrequests.
+    /// A device without a recorded request receives only unscoped entries.
+    #[must_use]
+    pub fn with_opaque_configs(
+        mut self,
+        configs: &[Arc<resourcev1::DeviceAllocationConfiguration>],
+    ) -> Self {
+        let request = self.request_name.as_deref();
+        let parent = request.and_then(|name| name.split_once('/').map(|(parent, _)| parent));
+        self.opaque_configs = configs
+            .iter()
+            .filter(|config| {
+                let requests = config.requests.as_deref().unwrap_or_default();
+                config.opaque.is_some()
+                    && (requests.is_empty()
+                        || requests.iter().any(|selector| {
+                            request == Some(selector.as_str()) || parent == Some(selector.as_str())
+                        }))
+            })
+            .cloned()
+            .collect();
+        self
+    }
+
+    /// Returns applicable opaque configuration in the order Kubernetes recorded
+    /// it, including each entry's class or claim source and request selectors.
+    /// Backends own decoding, validation and precedence for their parameters.
+    pub fn opaque_configs(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = &resourcev1::DeviceAllocationConfiguration> + ExactSizeIterator
+    {
+        self.opaque_configs.iter().map(Arc::as_ref)
+    }
+
     fn try_from_allocation(
         pool: String,
         device: String,
@@ -169,6 +220,7 @@ impl AllocatedDevice {
             request_name: (!request.is_empty()).then_some(request),
             tolerations: tolerations.unwrap_or_default(),
             admin_access: admin_access.unwrap_or_default(),
+            opaque_configs: Vec::new(),
         })
     }
 }

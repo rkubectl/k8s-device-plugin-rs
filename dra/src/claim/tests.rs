@@ -71,6 +71,80 @@ async fn resolve_returns_resolved_claim_for_allocated_claim() {
     assert_eq!(resolved.devices[0].pool_name.as_str(), "node-0");
     assert_eq!(resolved.devices[0].device_name.as_str(), "widget-0");
     assert_eq!(resolved.devices[0].request_name, Some("req-0".to_string()));
+    assert_eq!(resolved.devices[0].opaque_configs().len(), 0);
+}
+
+#[tokio::test]
+async fn resolve_scopes_opaque_configs_to_the_driver_and_each_allocation_request() {
+    let (resolver, handle) = mock_resolver();
+    let claim_ref = ClaimRef {
+        namespace: "default".into(),
+        uid: "claim-uid".into(),
+        name: "claim".into(),
+    };
+    let config = |source: &str, requests: &[&str], driver: &str, profile: &str| {
+        json::json!({
+            "source": source,
+            "requests": requests,
+            "opaque": { "driver": driver, "parameters": { "profile": profile } }
+        })
+    };
+    let default = json::json!({
+        "source": "FromClass",
+        "opaque": {"driver": "example.com", "parameters": {"profile": "default"}}
+    });
+    let exact = config(
+        "FromClaim",
+        &["widget/preferred"],
+        "example.com",
+        "test-profile-do-not-log",
+    );
+    let parent = config("FromClass", &["widget"], "example.com", "parent");
+    let wildcard = config("FromClaim", &[], "example.com", "wildcard");
+    let ordinary = config("FromClaim", &["ordinary"], "example.com", "ordinary");
+    let body = resource_claim_json(
+        "claim",
+        "default",
+        "claim-uid",
+        json::json!({
+            "allocation": {
+                "devices": {
+                    "results": [
+                        { "driver": "example.com", "pool": "pool", "device": "widget-0", "request": "widget/preferred" },
+                        { "driver": "example.com", "pool": "pool", "device": "widget-1", "request": "ordinary" },
+                        { "driver": "example.com", "pool": "pool", "device": "widget-2", "request": "" },
+                        { "driver": "foreign.example.com", "pool": "pool", "device": "widget-3", "request": "widget/preferred" }
+                    ],
+                    "config": [
+                        default,
+                        exact,
+                        config("FromClass", &["widget/other"], "example.com", "wrong-subrequest"),
+                        config("FromClaim", &[], "foreign.example.com", "wrong-driver"),
+                        parent,
+                        wildcard,
+                        ordinary
+                    ]
+                }
+            }
+        }),
+    );
+    let server = respond_once(handle, body);
+    let resolved = resolver.resolve(&claim_ref).await.unwrap();
+    server.await.unwrap();
+
+    let [preferred, other, unnamed] = resolved.devices.as_slice() else {
+        panic!("expected only the three local allocation results");
+    };
+    let delivered = |device: &AllocatedDevice| {
+        json::to_value(device.opaque_configs().collect::<Vec<_>>()).unwrap()
+    };
+    assert_eq!(
+        delivered(preferred),
+        json::json!([default, exact, parent, wildcard])
+    );
+    assert_eq!(delivered(other), json::json!([default, wildcard, ordinary]));
+    assert_eq!(delivered(unnamed), json::json!([default, wildcard]));
+    assert!(!format!("{resolved:?}").contains("test-profile-do-not-log"));
 }
 
 #[tokio::test]
