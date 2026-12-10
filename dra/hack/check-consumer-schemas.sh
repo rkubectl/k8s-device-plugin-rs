@@ -124,6 +124,12 @@ k8s-device-plugin-dra-core = { path = $dra_core_path }"
         esac
         if [ -n "$runtime_crate" ]; then
             source="$source async fn remove(p: &$runtime_crate::ClaimDeviceStatusPublisher, c: &$claim_crate::ClaimRef, k: $runtime_crate::ClaimDeviceStatusKey) -> Result<$runtime_crate::ClaimDeviceStatusPublishOutcome, $runtime_crate::ClaimDeviceStatusError> { p.remove(c, [k]).await } let _ = remove;"
+            source="$source
+fn request_reconcile(plugin: &$runtime_crate::DraPlugin) {
+    let trigger: $runtime_crate::ResourceSlicePublishTrigger = plugin.publish_trigger();
+    trigger.request_reconcile();
+}
+let _ = request_reconcile;"
         fi
         cat > Cargo.toml <<MANIFEST
 [package]

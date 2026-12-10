@@ -7,6 +7,7 @@ use tokio::time;
 
 use k8s_device_plugin_test::dra_plugin::MockDraPluginClient;
 use k8s_device_plugin_test::dra_registration::MockRegistrationClient;
+use k8s_device_plugin_test::kube_mock::MockKubeHandle;
 use k8s_device_plugin_test::kube_mock::allocated_status;
 use k8s_device_plugin_test::kube_mock::mock_kube_client;
 use k8s_device_plugin_test::kube_mock::node;
@@ -292,6 +293,7 @@ async fn plugin_publisher_failure_backoff_is_bounded_and_resets() {
                 .with_publisher_retry_backoff(Duration::from_secs(9), Duration::from_secs(20))
                 .with_publisher_retry_backoff(base, max);
         }
+        let trigger = plugin.publish_trigger();
         let publisher = plugin.publisher.spawn();
         let mut previous = time::Instant::now();
         for index in 0..4 {
@@ -341,8 +343,23 @@ async fn plugin_publisher_failure_backoff_is_bounded_and_resets() {
                 ))
                 .unwrap(),
         );
+        trigger.request_reconcile();
         let (_, send) = handle.next_request().await.unwrap();
         assert_eq!(time::Instant::now() - failed_at, delays[0]);
+        send.send_response(http::Response::new(client::Body::from(
+            json::to_vec(&node("node-0", "node-uid-0")).unwrap(),
+        )));
+        respond(
+            &mut handle,
+            200,
+            &k8s_openapi::List::<resourcev1::ResourceSlice>::default(),
+        )
+        .await;
+        let (_, send) = handle.next_request().await.unwrap();
+        assert_eq!(
+            time::Instant::now() - failed_at,
+            delays[0] + Duration::from_secs(7)
+        );
         drop(send);
         publisher.abort();
         assert!(publisher.await.unwrap_err().is_cancelled());
@@ -540,6 +557,56 @@ async fn plugin_poll_interval_controls_successful_reconciliation() {
         publisher.abort();
         assert!(publisher.await.unwrap_err().is_cancelled());
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn plugin_publish_trigger_wakes_publisher_and_coalesces_pending_requests() {
+    async fn respond_to_node_lookup(handle: &mut MockKubeHandle) {
+        let request = time::timeout(
+            Duration::from_secs(1),
+            respond(handle, 200, &node("node-0", "node-uid-0")),
+        )
+        .await
+        .expect("publisher starts a reconciliation without waiting for the poll interval");
+        assert_eq!(request.uri().path(), "/api/v1/nodes/node-0");
+    }
+
+    let (client, mut handle) = mock_kube_client();
+    let plugin = tuning_plugin(client).with_poll_interval(Duration::from_secs(60));
+    let trigger = plugin.publish_trigger();
+    let publisher = plugin.publisher.spawn();
+    let slices = k8s_openapi::List::<resourcev1::ResourceSlice>::default();
+
+    respond_to_node_lookup(&mut handle).await;
+    respond(&mut handle, 200, &slices).await;
+    assert!(
+        time::timeout(Duration::from_secs(1), handle.next_request())
+            .await
+            .is_err()
+    );
+
+    for request_during_reconcile in [false, true] {
+        trigger.request_reconcile();
+        trigger.request_reconcile();
+        respond_to_node_lookup(&mut handle).await;
+        if request_during_reconcile {
+            trigger.request_reconcile();
+            trigger.request_reconcile();
+        }
+        respond(&mut handle, 200, &slices).await;
+        if request_during_reconcile {
+            respond_to_node_lookup(&mut handle).await;
+            respond(&mut handle, 200, &slices).await;
+        }
+        assert!(
+            time::timeout(Duration::from_secs(1), handle.next_request())
+                .await
+                .is_err()
+        );
+    }
+
+    publisher.abort();
+    assert!(publisher.await.unwrap_err().is_cancelled());
 }
 
 #[tokio::test]

@@ -3,6 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use kube::Resource as _;
+use tokio::sync::mpsc;
 
 use super::*;
 
@@ -203,6 +204,21 @@ fn preserve_taint_times(
     desired
 }
 
+/// A cloneable handle for requesting an on-demand ResourceSlice reconciliation.
+#[derive(Clone, Debug)]
+pub struct ResourceSlicePublishTrigger(mpsc::Sender<()>);
+
+impl ResourceSlicePublishTrigger {
+    /// Requests a reconciliation after the backend has updated its inventory.
+    ///
+    /// At most one request can be pending. A request received during a
+    /// reconciliation is picked up for the next attempt. Failures still wait
+    /// for retry backoff. This call returns without waiting for publication.
+    pub fn request_reconcile(&self) {
+        let _ = self.0.try_send(());
+    }
+}
+
 /// Reconciles a [`ResourcePool`]'s complete snapshot against the API server.
 ///
 /// The publisher owns all slices for its driver and node. One publication
@@ -216,6 +232,8 @@ pub struct ResourceSlicePublisher {
     poll_interval: Duration,
     retry_base_delay: Duration,
     retry_max_delay: Duration,
+    publish_trigger: ResourceSlicePublishTrigger,
+    publish_requests: mpsc::Receiver<()>,
 }
 
 impl fmt::Debug for ResourceSlicePublisher {
@@ -233,6 +251,7 @@ impl ResourceSlicePublisher {
         node_name: NodeName,
         resource_pool: P,
     ) -> Self {
+        let (sender, publish_requests) = mpsc::channel(1);
         Self {
             client,
             driver_name,
@@ -241,7 +260,15 @@ impl ResourceSlicePublisher {
             poll_interval: DEFAULT_POLL_INTERVAL,
             retry_base_delay: DEFAULT_RETRY_BASE_DELAY,
             retry_max_delay: DEFAULT_RETRY_MAX_DELAY,
+            publish_trigger: ResourceSlicePublishTrigger(sender),
+            publish_requests,
         }
+    }
+
+    /// Returns a handle to the background reconciler started by [`Self::spawn`].
+    #[must_use]
+    pub fn publish_trigger(&self) -> ResourceSlicePublishTrigger {
+        self.publish_trigger.clone()
     }
 
     /// Overrides the normal interval between successful reconciliations.
@@ -452,26 +479,30 @@ impl ResourceSlicePublisher {
         Ok(())
     }
 
-    /// Publishes once immediately, then re-publishes every poll interval.
+    /// Publishes once immediately, then waits for the poll interval or a
+    /// request from [`Self::publish_trigger`] after each successful attempt.
     /// Failures use a bounded exponential delay and success resets it.
     pub fn spawn(self) -> task::JoinHandle<()> {
         self.spawn_with_initial_publication(None)
     }
 
     pub(crate) fn spawn_with_initial_publication(
-        self,
+        mut self,
         mut initial_publication: Option<Arc<AtomicBool>>,
     ) -> task::JoinHandle<()> {
         tokio::spawn(async move {
             let mut failed_attempts = 0_u32;
             loop {
-                let delay = match self.publish_once().await {
+                match self.publish_once().await {
                     Ok(()) => {
                         if let Some(published) = initial_publication.take() {
                             published.store(true, Ordering::Relaxed);
                         }
                         failed_attempts = 0;
-                        self.poll_interval
+                        tokio::select! {
+                            _ = self.publish_requests.recv() => {}
+                            () = tokio::time::sleep(self.poll_interval) => {}
+                        }
                     }
                     Err(err) => {
                         failed_attempts = failed_attempts.saturating_add(1);
@@ -481,10 +512,11 @@ impl ResourceSlicePublisher {
                             failed_attempts,
                         );
                         tracing::warn!(%err, ?delay, "failed to reconcile ResourceSlices");
-                        delay
+                        tokio::time::sleep(delay).await;
+                        // The scheduled retry covers any pending request.
+                        let _ = self.publish_requests.try_recv();
                     }
-                };
-                tokio::time::sleep(delay).await;
+                }
             }
         })
     }

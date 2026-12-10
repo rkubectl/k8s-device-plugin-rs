@@ -78,6 +78,12 @@ before admitting a diagnostic workload. Use the current backend state because
 a device can become faulty after allocation. The backend owns the preparation
 decision. Kubernetes continues to own scheduling and eviction.
 
+If a released device needs inspection, mark it unavailable in the backend
+before returning from `unprepare`. Publish its `NoSchedule` taint with the
+[on-demand trigger](../dra/README.md#publish-on-inventory-changes), and keep
+enforcing readiness in `prepare` while Kubernetes observes the update. Publish
+again after inspection when the backend clears the taint.
+
 ## Administrator rules
 
 An operator can apply a `resource.k8s.io/v1` DeviceTaintRule on v1.37,

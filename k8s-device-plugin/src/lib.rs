@@ -128,6 +128,8 @@ pub use k8s_device_plugin_dra::PoolStatusError;
 #[cfg(feature = "dra")]
 pub use k8s_device_plugin_dra::PoolStatusQuery;
 #[cfg(feature = "dra")]
+pub use k8s_device_plugin_dra::ResourceSlicePublishTrigger;
+#[cfg(feature = "dra")]
 pub use k8s_device_plugin_dra::ResourceSlicePublisher;
 
 #[cfg(feature = "proto")]

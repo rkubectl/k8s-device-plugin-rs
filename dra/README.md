@@ -324,6 +324,32 @@ to change the interval after successful ResourceSlice reconciliations from
 the 30-second default. Intervals below one millisecond are clamped to one
 millisecond. Failure retry backoff is unchanged.
 
+### Publish on inventory changes
+
+For backends that detect changes such as hot-plug or maintenance events, get a
+publish trigger before calling `run()` and pass it to the backend's event
+handler:
+
+```rust
+let trigger = plugin.publish_trigger();
+let on_inventory_changed = move || trigger.request_reconcile();
+```
+
+Register `on_inventory_changed` with the backend and call it after the new
+state is visible to `ResourcePool::snapshot()`. For example, call it after
+adding a `NoSchedule` taint to a device that needs inspection, then again after
+removing the taint when the device is ready. Drivers with several event sources
+can clone the trigger.
+
+The trigger wakes the existing publisher. At most one request waits for the
+next reconciliation, and periodic polling and failure backoff still apply.
+The request returns immediately. The API server write and the scheduler's
+observation of the new inventory happen asynchronously. Check current device
+readiness in `ClaimPreparer::prepare` before handing the device to a workload.
+See [preparation-time policy](../docs/dra-device-taints.md#preparation-time-policy).
+
+### Minimal driver example
+
 [`examples/minimal_driver.rs`](examples/minimal_driver.rs) is the complete,
 copyable DRA deployment example. It covers a stable inventory, idempotent
 claim preparation, CDI output, a status publisher, kube client construction,
