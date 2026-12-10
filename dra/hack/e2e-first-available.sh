@@ -1,5 +1,5 @@
 #!/bin/sh
-# Prove CDI injection when a container selects a FirstAvailable request.
+# Prove FirstAvailable priority and fallback, then CDI at the top-level request.
 set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 if [ -n "${KUBE_CONTEXT:-}" ]; then set -- --context "$KUBE_CONTEXT"; else set --; fi
@@ -10,4 +10,5 @@ case "$metadata" in ""|0) ;; *) printf 'FirstAvailable regression requires metad
 DRA_E2E_FIXTURE="$SCRIPT_DIR/e2e-first-available.yaml" \
 DRA_E2E_CONSUMER=dra-example-first-available-consumer \
 DRA_E2E_CLAIM_NAME=dra-example-first-available \
+DRA_E2E_EXPECT_REQUEST=widget/preferred \
 exec "$SCRIPT_DIR/e2e-smoke.sh"

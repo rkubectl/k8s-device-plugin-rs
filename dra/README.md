@@ -607,16 +607,27 @@ deletes only that new cluster and uses a temporary kubeconfig. See the
 evidence and the hardware-qualification boundary. VM-free failure tests run
 in CI through `mise run dra-test-multi-node`; live acceptance is separate.
 
-### Third-review regression acceptance
+### Allocation and resource-health acceptance
 
-The serial matrix also runs `hack/e2e-first-available.sh` on both native
-profiles. It selects a top-level request in the consumer, requires metadata to
-be disabled, and checks the physical CDI marker. To include negotiated health
-watches, set `DRA_E2E_RESOURCE_HEALTH=1` when running
-`hack/validate-k8s-versions.sh`; backend reporting remains disabled by default. The health fixture temporarily
-enables the backend, checks a real kubelet watch and `Healthy` Pod resource
-status, then removes its override and waits for the default backend again.
-Existing metadata/health overrides are refused rather than overwritten.
+The serial matrix runs `hack/e2e-first-available.sh` and
+`hack/e2e-shared-claim.sh` on both native profiles. The first checks that the
+scheduler skips an unavailable alternative, selects the highest-priority
+available one, and delivers CDI to a container that names the top-level
+request. It requires metadata to be disabled. The second checks CDI for two Pods
+using one standalone `ResourceClaim` and verifies that kubelet calls unprepare
+after the final consumer exits.
+
+Set `DRA_E2E_RESOURCE_HEALTH=1` when running `hack/validate-k8s-versions.sh`
+to follow a device through `Healthy`, `Unhealthy`, `Unknown`, and recovery
+to `Healthy` in the same running Pod. The fixture temporarily enables health
+reporting and updates a projected annotation on the driver Pod for the
+allocated device. It checks kubelet's negotiated health protocol and restores
+the default deployment after the test. Existing metadata or health overrides
+cause the fixture to stop before applying changes.
+
+These scenarios adapt assertions from the
+[upstream DRA example driver's e2e tests](https://github.com/kubernetes-sigs/dra-example-driver/blob/d4591dafc4b475bac2f77ef13dfbd29be205b6cc/test/e2e/e2e_test.go)
+to the Rust widget backend and its CDI marker.
 
 `DRA_EXAMPLE_RESOURCE_HEALTH=1` is a validation-backend option;
 a real driver must implement its own hardware monitor. The matrix's

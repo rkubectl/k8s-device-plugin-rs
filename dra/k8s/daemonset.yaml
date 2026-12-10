@@ -75,6 +75,9 @@ spec:
               mountPath: /var/lib/kubelet/plugins/dra.example.com
             - name: cdi
               mountPath: /var/run/cdi
+            - name: fixture-health
+              mountPath: /etc/dra-example/health
+              readOnly: true
       volumes:
         - name: plugins-registry
           hostPath:
@@ -88,3 +91,9 @@ spec:
           hostPath:
             path: /var/run/cdi
             type: DirectoryOrCreate
+        - name: fixture-health
+          downwardAPI:
+            items:
+              - path: override
+                fieldRef:
+                  fieldPath: metadata.annotations['dra.example.com/fixture-health']

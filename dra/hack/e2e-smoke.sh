@@ -13,6 +13,7 @@ FIXTURE=${DRA_E2E_FIXTURE:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/e2e-smok
 CONSUMER=${DRA_E2E_CONSUMER:-dra-example-consumer}
 CLAIM_NAME=${DRA_E2E_CLAIM_NAME:-dra-example-widget}
 GENERATED_CLAIM=${DRA_E2E_GENERATED_CLAIM:-0}
+EXPECT_REQUEST=${DRA_E2E_EXPECT_REQUEST:-}
 
 kubectl_run() {
     if [ -n "$KUBE_CONTEXT" ]; then
@@ -51,6 +52,15 @@ if [ "$GENERATED_CLAIM" = 1 ]; then
         -o jsonpath='{.status.extendedResourceClaimStatus.resourceClaimName}')
     if [ -z "$CLAIM_NAME" ]; then
         printf 'pod %s has no status.extendedResourceClaimStatus.resourceClaimName\n' "$CONSUMER" >&2
+        exit 1
+    fi
+fi
+
+if [ -n "$EXPECT_REQUEST" ]; then
+    request=$(kubectl_run -n "$NAMESPACE" get "resourceclaim/$CLAIM_NAME" \
+        -o 'jsonpath={.status.allocation.devices.results[?(@.driver=="dra.example.com")].request}')
+    if [ "$request" != "$EXPECT_REQUEST" ]; then
+        printf 'expected allocation request %s, got %s\n' "$EXPECT_REQUEST" "$request" >&2
         exit 1
     fi
 fi

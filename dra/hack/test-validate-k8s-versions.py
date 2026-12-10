@@ -81,7 +81,7 @@ class MatrixTests(unittest.TestCase):
             (root / 'state.json').write_text(json.dumps(state))
             script = root / 'validate-k8s-versions.sh'
             shutil.copyfile(Path(__file__).with_name(script.name), script)
-            for name in ['container', 'kubectl', 'e2e-smoke.sh', 'e2e-first-available.sh', 'e2e-resource-health.sh', 'e2e-extended-resource.sh', 'e2e-taints.sh', 'e2e-binding.sh', 'e2e-workload.sh', 'e2e-pool-status.sh', 'e2e-metadata.sh', 'e2e-shared-counters.sh']:
+            for name in ['container', 'kubectl', 'e2e-smoke.sh', 'e2e-first-available.sh', 'e2e-shared-claim.sh', 'e2e-resource-health.sh', 'e2e-extended-resource.sh', 'e2e-taints.sh', 'e2e-binding.sh', 'e2e-workload.sh', 'e2e-pool-status.sh', 'e2e-metadata.sh', 'e2e-shared-counters.sh']:
                 path = root / name
                 path.write_text(FAKE_COMMAND)
                 path.chmod(0o755)
@@ -124,12 +124,14 @@ class MatrixTests(unittest.TestCase):
             stop = calls.index(['container', 'k8s-versioned', 'stop', '--name', name])
             self.assertLess(logs, stop)
 
-    def test_first_available_and_selected_image_run_on_both_profiles(self):
+    def test_first_available_and_shared_claim_run_on_both_profiles(self):
         image = 'docker.io/library/k8s-device-plugin-dra-example:review3'
         result, calls, state = self.run_matrix(env_overrides={'DRA_E2E_IMAGE': image})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([c for c in calls if c[0] == 'e2e-first-available.sh'], [
             ['e2e-first-available.sh', 'dra-validation-1364'], ['e2e-first-available.sh', 'dra-validation-137']])
+        self.assertEqual([c for c in calls if c[0] == 'e2e-shared-claim.sh'], [
+            ['e2e-shared-claim.sh', 'dra-validation-1364'], ['e2e-shared-claim.sh', 'dra-validation-137']])
         self.assertEqual(sum('dra-driver=' + image in c for c in calls), 2)
         self.assert_baseline(state)
 

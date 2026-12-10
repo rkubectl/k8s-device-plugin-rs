@@ -533,6 +533,7 @@ mod resource_health {
 
     use tokio::sync::mpsc;
 
+    use k8s_device_plugin_dra_core::DeviceName;
     use k8s_device_plugin_dra_core::DraDeviceHealth;
     use k8s_device_plugin_dra_core::ResourceHealthError;
     use k8s_device_plugin_dra_core::ResourceHealthReport;
@@ -541,6 +542,33 @@ mod resource_health {
 
     use super::*;
 
+    const HEALTH_OVERRIDE_PATH: &str = "/etc/dra-example/health/override";
+
+    async fn read_health_override()
+    -> Result<Option<(DeviceName, ResourceHealthStatus)>, ResourceHealthError> {
+        let value = match tokio::fs::read_to_string(HEALTH_OVERRIDE_PATH).await {
+            Ok(value) => value,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(ResourceHealthError::MonitorFailed(error.to_string())),
+        };
+        let value = value.trim();
+        if value.is_empty() {
+            return Ok(None);
+        }
+        let invalid_override = || {
+            ResourceHealthError::MonitorFailed(format!("invalid fixture health override {value:?}"))
+        };
+        let (device, health) = value.split_once('=').ok_or_else(invalid_override)?;
+        let device = device.parse().map_err(|_| invalid_override())?;
+        let health = match health {
+            "Healthy" => ResourceHealthStatus::Healthy,
+            "Unhealthy" => ResourceHealthStatus::Unhealthy,
+            "Unknown" => ResourceHealthStatus::Unknown,
+            _ => return Err(invalid_override()),
+        };
+        Ok(Some((device, health)))
+    }
+
     #[async_trait]
     impl ResourceHealthReporter for StaticDraDriver {
         async fn watch_resource_health(
@@ -548,9 +576,10 @@ mod resource_health {
             reports: mpsc::Sender<ResourceHealthReport>,
         ) -> Result<(), ResourceHealthError> {
             tracing::info!("kubelet opened resource health watch");
-            // This validation backend has static fake devices. A real backend
-            // must use its hardware monitor, independently of inventory health.
+            // The fixture projects a Pod annotation to this process. A real
+            // backend reports health from its hardware monitor.
             loop {
+                let health_override = read_health_override().await?;
                 let seconds = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map_err(|error| ResourceHealthError::MonitorFailed(error.to_string()))?
@@ -564,10 +593,13 @@ mod resource_health {
                         .map(|device| DraDeviceHealth {
                             pool_name: self.pool.clone(),
                             device_name: device.name.clone(),
-                            health: ResourceHealthStatus::Healthy,
+                            health: health_override
+                                .as_ref()
+                                .filter(|(name, _)| *name == device.name)
+                                .map_or(ResourceHealthStatus::Healthy, |(_, health)| *health),
                             last_updated_time,
                             health_check_timeout_seconds: 30,
-                            message: "static validation device is healthy".into(),
+                            message: "validation device health".into(),
                         })
                         .collect(),
                 };

@@ -1,0 +1,52 @@
+# Opt-in policy for the dedicated Rust validation driver service account.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: dra-example-node-local-resource-slices
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups: [resource.k8s.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [resourceslices]
+        scope: Cluster
+  matchConditions:
+    - name: validation-driver-service-account
+      expression: >-
+        request.userInfo.username == "system:serviceaccount:k8s-device-plugin-dra-example:k8s-device-plugin-dra-example"
+  variables:
+    - name: userExtras
+      expression: 'has(request.userInfo.extra) ? request.userInfo.extra : {}'
+    - name: podUID
+      expression: variables.userExtras[?'authentication.kubernetes.io/pod-uid'][0].orValue('')
+    - name: nodeName
+      expression: variables.userExtras[?'authentication.kubernetes.io/node-name'][0].orValue('')
+    - name: nodeUID
+      expression: variables.userExtras[?'authentication.kubernetes.io/node-uid'][0].orValue('')
+    - name: slices
+      expression: >-
+        request.operation == "CREATE" ? [object] :
+        request.operation == "DELETE" ? [oldObject] : [oldObject, object]
+  validations:
+    - expression: variables.podUID != '' && variables.nodeName != '' && variables.nodeUID != ''
+      message: ResourceSlice writes require pod-bound node identity
+    - expression: variables.slices.all(slice, slice.spec.?nodeName.orValue('') == variables.nodeName)
+      message: ResourceSlice must belong to the service account's node
+    - expression: variables.slices.all(slice, slice.spec.driver == 'dra.example.com')
+      message: ResourceSlice must name the permitted driver
+    - expression: >-
+        variables.slices.all(slice, slice.metadata.?ownerReferences.orValue([]).exists(owner,
+          owner.apiVersion == 'v1' && owner.kind == 'Node' && owner.name == variables.nodeName &&
+          owner.uid == variables.nodeUID && owner.?controller.orValue(false)))
+      message: ResourceSlice must have the authenticated Node as controller owner
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: dra-example-node-local-resource-slices
+spec:
+  policyName: dra-example-node-local-resource-slices
+  validationActions: [Deny]

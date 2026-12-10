@@ -19,6 +19,7 @@ V136_CLUSTER=${DRA_E2E_V136_CLUSTER:-dra-validation-1364}
 V137_CLUSTER=${DRA_E2E_V137_CLUSTER:-dra-validation-137}
 SMOKE_SCRIPT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/e2e-smoke.sh
 FIRST_AVAILABLE_SMOKE_SCRIPT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/e2e-first-available.sh
+SHARED_CLAIM_SMOKE_SCRIPT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/e2e-shared-claim.sh
 RESOURCE_HEALTH_SMOKE_SCRIPT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/e2e-resource-health.sh
 EXTENDED_RESOURCE_SMOKE_SCRIPT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/e2e-extended-resource.sh
 TAINT_SMOKE_SCRIPT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/e2e-taints.sh
@@ -155,6 +156,7 @@ run_profile() {
     "$KUBECTL" --context "$cluster" -n "$NAMESPACE" rollout status daemonset/k8s-device-plugin-dra-example --timeout=180s
     KUBE_CONTEXT="$cluster" KUBECTL="$KUBECTL" "$SMOKE_SCRIPT"
     KUBE_CONTEXT="$cluster" KUBECTL="$KUBECTL" "$FIRST_AVAILABLE_SMOKE_SCRIPT"
+    KUBE_CONTEXT="$cluster" KUBECTL="$KUBECTL" JQ="$JQ" "$SHARED_CLAIM_SMOKE_SCRIPT"
     if [[ ${DRA_E2E_SHARED_COUNTERS:-0} == 1 ]]; then
         KUBE_CONTEXT="$cluster" KUBECTL="$KUBECTL" JQ="$JQ" "$SHARED_COUNTERS_SMOKE_SCRIPT"
     fi
@@ -195,6 +197,7 @@ require_command "$KUBECTL"
 require_command "$JQ"
 test -x "$SMOKE_SCRIPT"
 test -x "$FIRST_AVAILABLE_SMOKE_SCRIPT"
+test -x "$SHARED_CLAIM_SMOKE_SCRIPT"
 if [[ ${DRA_E2E_RESOURCE_HEALTH:-0} == 1 ]]; then
     test -x "$RESOURCE_HEALTH_SMOKE_SCRIPT"
 fi

@@ -1,5 +1,5 @@
-# Deliberately small, manually applied DRA smoke fixture. See the accompanying
-# e2e-smoke.sh for lifecycle assertions and cleanup.
+# The scheduler must skip the first alternative and prefer the second to the
+# equally satisfiable third. The container then selects the top-level request.
 apiVersion: resource.k8s.io/v1
 kind: DeviceClass
 metadata:
@@ -8,6 +8,15 @@ spec:
   selectors:
     - cel:
         expression: device.driver == "dra.example.com"
+---
+apiVersion: resource.k8s.io/v1
+kind: DeviceClass
+metadata:
+  name: dra-example-first-available-unavailable
+spec:
+  selectors:
+    - cel:
+        expression: "false"
 ---
 apiVersion: resource.k8s.io/v1
 kind: ResourceClaim
@@ -19,7 +28,11 @@ spec:
     requests:
       - name: widget
         firstAvailable:
-          - name: fast
+          - name: unavailable
+            deviceClassName: dra-example-first-available-unavailable
+          - name: preferred
+            deviceClassName: dra-example-first-available
+          - name: fallback
             deviceClassName: dra-example-first-available
 ---
 apiVersion: v1

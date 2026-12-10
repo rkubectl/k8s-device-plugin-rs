@@ -94,6 +94,16 @@ express “only this node's objects.” Use a cluster-admin-owned
 driver name and expected Node owner reference on every slice mutation. Treat
 that admission policy as part of the production deployment and validate its
 exact CEL expressions against the target Kubernetes version before enforcement.
+
+The opt-in [ResourceSlice policy](resource-slice-policy.yaml) demonstrates this
+for the fixture service account. It matches the pod-bound node name and UID
+against the slice's node and controller owner, and limits writes to the
+configured driver. On a disposable validation cluster with one driver Pod, run
+`KUBE_CONTEXT=<context> dra/hack/e2e-resource-slice-policy.sh` from the repository root.
+The fixture installs the policy, checks permitted and denied writes and deletes,
+and removes its objects. Adapt the identities and validate with your own cluster
+before adopting the policy for a deployment.
+
 RBAC alone does not provide that isolation. `resourceclaims/driver` is a
 Kubernetes v1.36 synthetic subresource: bind the driver service account to a
 node-local, pod-bound token so the API server can enforce the associated-node
