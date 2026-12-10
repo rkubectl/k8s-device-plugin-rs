@@ -69,6 +69,7 @@ pub use pool_status::PoolStatusError;
 pub use pool_status::PoolStatusQuery;
 pub use registration::DraRegistrationServer;
 pub use resource_health::DraResourceHealthService;
+pub use resourceslice::ResourceSlicePublishTrigger;
 pub use resourceslice::ResourceSlicePublisher;
 pub use service::DraPluginService;
 
@@ -195,7 +196,28 @@ impl DraPlugin {
         })
     }
 
-    /// Overrides the interval between successful ResourceSlice reconciliations.
+    /// Returns a handle to the ResourceSlice publisher started by [`Self::run`].
+    ///
+    /// Obtain the handle before starting the plugin and pass it to the code
+    /// that updates the backend inventory. Call
+    /// [`ResourceSlicePublishTrigger::request_reconcile`] after the new state
+    /// is visible to [`ResourcePool::snapshot`].
+    ///
+    /// ```
+    /// use k8s_device_plugin_dra::DraPlugin;
+    ///
+    /// fn inventory_change_callback(plugin: &DraPlugin) -> impl Fn() + Send + Sync + 'static {
+    ///     let trigger = plugin.publish_trigger();
+    ///     move || trigger.request_reconcile()
+    /// }
+    /// ```
+    #[must_use]
+    pub fn publish_trigger(&self) -> ResourceSlicePublishTrigger {
+        self.publisher.publish_trigger()
+    }
+
+    /// Overrides how long the publisher waits for a trigger after a successful
+    /// ResourceSlice reconciliation before polling again.
     ///
     /// The default is 30 seconds. Values below one millisecond are clamped to
     /// one millisecond; failures retain the publisher's retry backoff.

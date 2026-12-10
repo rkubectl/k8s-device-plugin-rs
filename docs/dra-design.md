@@ -240,6 +240,9 @@ container runtimes cache CDI specs and won't reliably reload a reused ID.
   with bounded exponential backoff. `DraPlugin::with_poll_interval(Duration)`
   configures the interval after successful reconciliations (default 30 seconds,
   minimum one millisecond); it does not change failure retry backoff.
+  `DraPlugin::publish_trigger()` gives backends a cloneable handle that wakes
+  the same loop after they update inventory. The loop keeps at most one pending
+  request and retries failed reconciliations on the existing backoff schedule.
   `with_publisher_retry_backoff` configures failure delays (default base 1 s,
   maximum 30 s; base minimum 1 ms, maximum at least base). A successful cycle
   resets failure backoff and returns to the poll interval.
