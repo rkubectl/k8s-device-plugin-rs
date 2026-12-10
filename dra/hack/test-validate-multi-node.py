@@ -26,14 +26,18 @@ if kind == 'sleep':
 if kind == 'uname':
     print('Darwin' if args == ['-s'] else 'arm64')
     sys.exit(0)
-state = json.loads((root / 'state.json').read_text())
+state_path = root / 'state.json'
+state = json.loads(state_path.read_text())
 c = os.environ['DRA_MULTI_NODE_CLUSTER']
 nodes = [c, c+'-worker-1', c+'-worker-2']
 with (root / 'calls.jsonl').open('a') as log:
     log.write(json.dumps([kind, *args])+'\n')
 
 def save():
-    (root / 'state.json').write_text(json.dumps(state))
+    # The background watch can read state while the upgrade writes it.
+    pending_state = state_path.with_suffix('.tmp')
+    pending_state.write_text(json.dumps(state))
+    pending_state.replace(state_path)
 
 def fail(code=23):
     sys.exit(code)
@@ -367,7 +371,7 @@ class LifecycleTests(unittest.TestCase):
     def test_cleanup_failure_is_reported(self):
         result, _, _, evidence = self.run_lifecycle({'cleanup_failure': True})
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(evidence['result'], 0)
+        self.assertEqual(evidence['result'], 0, result.stderr)
         self.assertNotEqual(evidence['cleanup'], 0)
         self.assertIn('owned cluster cleanup failed', result.stderr)
 
@@ -389,7 +393,7 @@ class LifecycleTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 result, _, state, evidence = self.run_lifecycle({'after_delete_inventory': mode})
                 self.assertEqual(result.returncode, 1)
-                self.assertEqual(evidence, {'result': 0, 'cleanup': 1})
+                self.assertEqual(evidence, {'result': 0, 'cleanup': 1}, result.stderr)
                 self.assertNotIn('cluster-inventory-after', state)
 
 
