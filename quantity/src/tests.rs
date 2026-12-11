@@ -169,7 +169,7 @@ fn checked_arithmetic_bounds_coefficient_growth() {
     assert!(huge.clone().checked_sub(unit.clone()).is_none());
     assert_eq!(huge.clone() - huge.clone(), zero);
     assert_eq!(huge.clone() + zero.clone(), huge);
-    assert_eq!(zero - huge.clone(), huge * -1_i64);
+    assert_eq!(zero - huge.clone(), huge * -1);
 
     let within_limit = "1e10000".parse::<Quantity>().unwrap();
     let sum = within_limit.clone().checked_add(unit.clone()).unwrap();

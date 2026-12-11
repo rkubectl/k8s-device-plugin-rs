@@ -279,7 +279,7 @@ impl<T: Into<i64>> Mul<T> for Quantity {
     type Output = Self;
 
     fn mul(self, rhs: T) -> Self {
-        let scalar: i64 = rhs.into();
+        let scalar = rhs.into();
         Self::new(self.value * BigDecimal::from(scalar), self.format)
     }
 }
