@@ -4,7 +4,11 @@
 //! apimachinery/pkg/api/resource/{quantity,suffix}.go. BigDecimal owns the
 //! decimal representation; this module adds Kubernetes units and wire forms.
 
+use std::cmp::Ordering;
 use std::fmt;
+use std::ops::Add;
+use std::ops::Mul;
+use std::ops::Sub;
 use std::str::FromStr;
 
 use bigdecimal::BigDecimal;
@@ -29,6 +33,9 @@ const DECIMAL_SUFFIXES: [(i64, &str); 10] = [
     (18, "E"),
 ];
 const BINARY_SUFFIXES: [&str; 6] = ["Ki", "Mi", "Gi", "Ti", "Pi", "Ei"];
+const MAX_WIRE_EXPONENT_GROUP: i64 = i32::MAX as i64 / 3 * 3;
+// Aligning compact decimals can expand their coefficient by the scale gap.
+const MAX_ARITHMETIC_SCALE_GAP: u64 = 10_000;
 
 #[derive(Clone, Copy, Debug)]
 enum Format {
@@ -41,7 +48,10 @@ enum Format {
 ///
 /// Parse strings with [`FromStr`] or construct integers with [`From`]. Values
 /// are rounded away from zero to nano precision, as in Kubernetes. Equality
-/// compares the numeric value, independently of units or spelling.
+/// and ordering compare numeric values independently of units or spelling.
+/// Addition, subtraction, and multiplication by an `i64` are exact.
+/// Use [`Self::checked_add`] and [`Self::checked_sub`] for inputs whose
+/// exponents may differ by more than 10,000 decimal places.
 ///
 /// ```
 /// use k8s_quantity::Quantity;
@@ -63,6 +73,13 @@ pub struct Quantity {
 pub struct QuantityParseError(String);
 
 impl Quantity {
+    fn new(value: BigDecimal, format: Format) -> Self {
+        Self {
+            value: value.normalized(),
+            format,
+        }
+    }
+
     /// Consumes this quantity and returns its Kubernetes wire representation.
     #[must_use]
     pub fn into_string(self) -> String {
@@ -76,15 +93,45 @@ impl Quantity {
         self.format_decimal(Format::DecimalSI)
     }
 
+    /// Adds exactly, using the left operand's notation unless it is zero.
+    ///
+    /// Returns `None` if aligning two nonzero operands would require padding
+    /// a coefficient with more than 10,000 decimal zeros.
+    #[must_use]
+    pub fn checked_add(self, rhs: Self) -> Option<Self> {
+        if self.value.is_zero() {
+            return Some(rhs);
+        }
+        if rhs.value.is_zero() {
+            return Some(self);
+        }
+        let scale_gap = self
+            .value
+            .fractional_digit_count()
+            .abs_diff(rhs.value.fractional_digit_count());
+        if scale_gap > MAX_ARITHMETIC_SCALE_GAP {
+            return None;
+        }
+        Some(Self::new(self.value + rhs.value, self.format))
+    }
+
+    /// Subtracts exactly, with the same notation and alignment rules as
+    /// [`Self::checked_add`].
+    #[must_use]
+    pub fn checked_sub(self, mut rhs: Self) -> Option<Self> {
+        rhs.value = -rhs.value;
+        self.checked_add(rhs)
+    }
+
     fn format_decimal(&self, format: Format) -> String {
         if self.value.is_zero() {
             return "0".to_string();
         }
-        let (coefficient, scale) = self.value.normalized().as_bigint_and_exponent();
+        let (coefficient, scale) = self.value.as_bigint_and_exponent();
         let exponent = -scale;
-        let group = exponent.div_euclid(3) * 3;
+        let group = (exponent.div_euclid(3) * 3).min(MAX_WIRE_EXPONENT_GROUP);
         let mut digits = coefficient.to_string();
-        for _ in 0..exponent.rem_euclid(3) {
+        for _ in group..exponent {
             digits.push('0');
         }
         // Values beyond Exa use exponent notation. This preserves their value
@@ -160,20 +207,20 @@ impl FromStr for Quantity {
                 format = Format::DecimalSI;
             }
         }
-        Ok(Self {
-            value: value.normalized(),
-            format,
-        })
+        Ok(Self::new(value, format))
     }
 }
 
 impl fmt::Display for Quantity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Binary quantities were bounded to signed-64-bit magnitude when
-        // parsed. Use exact decimal notation when there is no integer suffix.
+        // BinarySI parsing saturates outside +/-i64::MAX. Emit a binary
+        // suffix only when the value can round-trip through that parser.
+        // A normalized integer below scale -18 already exceeds i64::MAX
+        // in magnitude, so avoid expanding its coefficient in to_i64().
         if matches!(self.format, Format::BinarySI)
-            && self.value.is_integer()
+            && (-18..=0).contains(&self.value.fractional_digit_count())
             && let Some(value) = self.value.to_i64()
+            && value != i64::MIN
         {
             for (index, suffix) in BINARY_SUFFIXES.iter().enumerate().rev() {
                 let factor = 1_i64 << ((index + 1) * 10);
@@ -194,6 +241,48 @@ impl PartialEq for Quantity {
 
 impl Eq for Quantity {}
 
+impl PartialOrd for Quantity {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Quantity {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.value.cmp(&other.value)
+    }
+}
+
+impl Add for Quantity {
+    type Output = Self;
+
+    /// # Panics
+    /// Panics if the operands exceed the alignment limit of [`Self::checked_add`].
+    fn add(self, rhs: Self) -> Self {
+        self.checked_add(rhs)
+            .unwrap_or_else(|| panic!("quantity addition exceeds the decimal alignment limit"))
+    }
+}
+
+impl Sub for Quantity {
+    type Output = Self;
+
+    /// # Panics
+    /// Panics if the operands exceed the alignment limit of [`Self::checked_sub`].
+    fn sub(self, rhs: Self) -> Self {
+        self.checked_sub(rhs)
+            .unwrap_or_else(|| panic!("quantity subtraction exceeds the decimal alignment limit"))
+    }
+}
+
+impl Mul<i64> for Quantity {
+    type Output = Self;
+
+    fn mul(self, rhs: i64) -> Self {
+        Self::new(self.value * BigDecimal::from(rhs), self.format)
+    }
+}
+
 impl Default for Quantity {
     fn default() -> Self {
         Self::from(0)
@@ -204,7 +293,7 @@ macro_rules! from_integer {
     ($($type:ty),* $(,)?) => {$(
         impl From<$type> for Quantity {
             fn from(value: $type) -> Self {
-                Self { value: BigDecimal::from(value), format: Format::DecimalSI }
+                Self::new(BigDecimal::from(value), Format::DecimalSI)
             }
         }
     )*};

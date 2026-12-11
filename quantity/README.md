@@ -23,8 +23,15 @@ The crate uses BigDecimal for exact storage and rounding. The Kubernetes
 adapter supplies syntax, unit suffixes and wire formatting. It supports
 signed integers/fractions, decimal SI (`n`, `u`, `m`, `k`, `M`, `G`, `T`, `P`,
 `E`), binary SI (`Ki` through `Ei`) and decimal exponents. Input is validated
-with `FromStr`; integer conversions use `From`. There is no floating-point
-conversion or general arithmetic API.
+with `FromStr`; integer conversions use `From`.
+
+`Quantity` supports numeric ordering, exact addition and subtraction of two
+quantities, and exact multiplication by an `i64`. Addition and subtraction
+prefer the left operand's notation unless it is zero. Arithmetic results use
+decimal notation when a binary suffix would change their value on parsing.
+Use `checked_add` and `checked_sub` for unbounded inputs. They return `None`
+when aligning two nonzero operands requires padding by more than 10,000 decimal
+zeros. The `+` and `-` operators panic in that case.
 
 ## k8s-openapi conversions
 

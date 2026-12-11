@@ -113,3 +113,55 @@ fn integer_conversions_remain_exact_and_default_is_zero() {
         u128::MAX.to_string().parse().unwrap()
     );
 }
+
+#[test]
+fn ordering_is_numeric_across_notation_families() {
+    let half = "0.5".parse::<Quantity>().unwrap();
+    assert_eq!(half.cmp(&"500m".parse().unwrap()), Ordering::Equal);
+    assert!("-1Gi".parse::<Quantity>().unwrap() < "-999M".parse().unwrap());
+    assert!(half < "1Ki".parse().unwrap());
+    assert!("9007199254740993".parse::<Quantity>().unwrap() > "9007199254740992".parse().unwrap());
+}
+
+#[test]
+fn arithmetic_preserves_exact_values_and_wire_round_trips() {
+    let parse = |input: &str| input.parse::<Quantity>().unwrap();
+    let sums_and_differences = [
+        (parse("0.5") + parse("501m"), "1001m"),
+        (parse("1Gi") - parse("512Mi"), "512Mi"),
+        (Quantity::default() - parse("1Gi"), "-1Gi"),
+        (parse("1Ki") - Quantity::from(1), "1023"),
+        (parse("1Gi") + parse("-1024Mi"), "0"),
+        (parse("7Ei") + parse("1Ei"), "9223372036854775808"),
+        (parse("1Ei") - parse("9Ei"), "-8070450532247928831"),
+    ];
+    let products = [
+        ("1n", -3, "-3n"),
+        ("1Gi", 3, "3Gi"),
+        ("1Gi", 0, "0"),
+        ("4Ei", 2, "9223372036854775808"),
+        ("-4Ei", 2, "-9223372036854775808"),
+        ("9e2147483647", 100, "9000e2147483646"),
+    ]
+    .map(|(input, scalar, wire)| (parse(input) * scalar, wire));
+    for (result, wire) in sums_and_differences.into_iter().chain(products) {
+        assert_eq!(result.to_string(), wire);
+        assert_eq!(result, parse(wire));
+    }
+}
+
+#[test]
+fn checked_arithmetic_bounds_coefficient_growth() {
+    let huge = "1e2147483647".parse::<Quantity>().unwrap();
+    let unit = Quantity::from(1);
+    let zero = Quantity::default();
+    assert!(huge.clone().checked_add(unit.clone()).is_none());
+    assert!(huge.clone().checked_sub(unit.clone()).is_none());
+    assert_eq!(huge.clone() - huge.clone(), zero);
+    assert_eq!(huge.clone() + zero.clone(), huge);
+    assert_eq!(zero - huge.clone(), huge * -1);
+
+    let within_limit = "1e10000".parse::<Quantity>().unwrap();
+    let sum = within_limit.clone().checked_add(unit.clone()).unwrap();
+    assert_eq!(sum - within_limit, unit);
+}
