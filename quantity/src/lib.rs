@@ -49,7 +49,7 @@ enum Format {
 /// Parse strings with [`FromStr`] or construct integers with [`From`]. Values
 /// are rounded away from zero to nano precision, as in Kubernetes. Equality
 /// and ordering compare numeric values independently of units or spelling.
-/// Addition, subtraction, and multiplication by an `i64` are exact.
+/// Addition, subtraction, and multiplication by any [`Into<i64>`] scalar are exact.
 /// Use [`Self::checked_add`] and [`Self::checked_sub`] for inputs whose
 /// exponents may differ by more than 10,000 decimal places.
 ///
@@ -275,11 +275,12 @@ impl Sub for Quantity {
     }
 }
 
-impl Mul<i64> for Quantity {
+impl<T: Into<i64>> Mul<T> for Quantity {
     type Output = Self;
 
-    fn mul(self, rhs: i64) -> Self {
-        Self::new(self.value * BigDecimal::from(rhs), self.format)
+    fn mul(self, rhs: T) -> Self {
+        let scalar: i64 = rhs.into();
+        Self::new(self.value * BigDecimal::from(scalar), self.format)
     }
 }
 
@@ -300,6 +301,13 @@ macro_rules! from_integer {
 }
 
 from_integer!(i8, i16, i32, i64, i128, u8, u16, u32, u64, u128);
+
+impl From<Quantity> for BigDecimal {
+    /// Extracts the exact numeric value and discards the Kubernetes notation.
+    fn from(quantity: Quantity) -> Self {
+        quantity.value
+    }
+}
 
 #[cfg(test)]
 mod tests;

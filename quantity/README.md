@@ -26,12 +26,16 @@ signed integers/fractions, decimal SI (`n`, `u`, `m`, `k`, `M`, `G`, `T`, `P`,
 with `FromStr`; integer conversions use `From`.
 
 `Quantity` supports numeric ordering, exact addition and subtraction of two
-quantities, and exact multiplication by an `i64`. Addition and subtraction
-prefer the left operand's notation unless it is zero. Arithmetic results use
-decimal notation when a binary suffix would change their value on parsing.
+quantities, and exact multiplication by any scalar that implements `Into<i64>`.
+Use an `i64` suffix on integer literals that exceed the `i32` range. Addition
+and subtraction prefer the left operand's notation unless it is zero. Arithmetic
+results use decimal notation when a binary suffix would change their value on parsing.
 Use `checked_add` and `checked_sub` for unbounded inputs. They return `None`
 when aligning two nonzero operands requires padding by more than 10,000 decimal
 zeros. The `+` and `-` operators panic in that case.
+
+Use `BigDecimal::from(quantity)` to consume a quantity and extract its exact
+numeric value. The conversion discards the Kubernetes notation.
 
 ## k8s-openapi conversions
 

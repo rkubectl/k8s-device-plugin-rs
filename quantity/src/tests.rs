@@ -151,6 +151,16 @@ fn arithmetic_preserves_exact_values_and_wire_round_trips() {
 }
 
 #[test]
+fn scalar_multiplication_and_decimal_conversion_preserve_exactness() {
+    let quantity = "9007199254740993.5".parse::<Quantity>().unwrap();
+    let result = BigDecimal::from(quantity * 2_u16);
+    assert_eq!(result, BigDecimal::from(18_014_398_509_481_987_i64));
+
+    let memory = "1.5Gi".parse::<Quantity>().unwrap();
+    assert_eq!(BigDecimal::from(memory), BigDecimal::from(1_610_612_736));
+}
+
+#[test]
 fn checked_arithmetic_bounds_coefficient_growth() {
     let huge = "1e2147483647".parse::<Quantity>().unwrap();
     let unit = Quantity::from(1);
@@ -159,7 +169,7 @@ fn checked_arithmetic_bounds_coefficient_growth() {
     assert!(huge.clone().checked_sub(unit.clone()).is_none());
     assert_eq!(huge.clone() - huge.clone(), zero);
     assert_eq!(huge.clone() + zero.clone(), huge);
-    assert_eq!(zero - huge.clone(), huge * -1);
+    assert_eq!(zero - huge.clone(), huge * -1_i64);
 
     let within_limit = "1e10000".parse::<Quantity>().unwrap();
     let sum = within_limit.clone().checked_add(unit.clone()).unwrap();
