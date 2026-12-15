@@ -70,26 +70,6 @@ fn snapshot_publisher(inventory: PoolInventory) -> (ResourceSlicePublisher, Mock
     )
 }
 
-async fn reply_to_write(
-    handle: &mut MockKubeHandle,
-    method: http::Method,
-) -> resourcev1::ResourceSlice {
-    let (request, send) = tokio::time::timeout(Duration::from_secs(2), handle.next_request())
-        .await
-        .expect("slice write before timeout")
-        .expect("slice write");
-    assert_eq!(request.method(), method);
-    let bytes = request.into_body().collect().await.unwrap().to_bytes();
-    let mut slice = json::from_slice::<resourcev1::ResourceSlice>(&bytes).unwrap();
-    let metadata = slice.metadata_mut();
-    metadata.uid = Some(format!("uid-{}", metadata.name.as_deref().unwrap()));
-    metadata.resource_version = Some("8".into());
-    send.send_response(http::Response::new(client::Body::from(
-        json::to_vec(&slice).unwrap(),
-    )));
-    slice
-}
-
 async fn assert_no_writes(handle: &mut MockKubeHandle) {
     assert!(
         tokio::time::timeout(Duration::from_millis(50), handle.next_request())

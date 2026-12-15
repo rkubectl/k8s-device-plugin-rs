@@ -209,8 +209,10 @@ The stable 64-bit hash covers the complete driver, node and pool names.
 When upgrading from the old `slice-` names or rolling back to v0.8.2, the
 publisher creates the new generation before deleting old slices with
 UID/resourceVersion preconditions. The scheduler may briefly see both
-generations. Select slices by `spec.driver` and `spec.nodeName` and check
-`spec.pool.name` instead of parsing or storing generated object names.
+generations. If cleanup fails and the highest generation still matches
+the complete desired inventory, the publisher retries cleanup without
+advancing the generation. Select slices by `spec.driver` and `spec.nodeName`
+and check `spec.pool.name` instead of parsing or storing generated object names.
 The publisher refuses to replace a slice belonging to a different pool.
 Zero polling and publisher retry intervals are clamped to one millisecond.
 

@@ -619,14 +619,19 @@ fn pool_generation(
         .iter()
         .map(|(name, slice)| (name, &slice.spec))
         .collect::<BTreeMap<_, _>>();
-    let generations = existing
+    let generation = existing
         .iter()
         .map(|(_, slice)| slice.spec.pool.generation)
-        .collect::<BTreeSet<_>>();
+        .max()
+        .unwrap_or(0);
+    // Older slices can remain after a failed delete. Only the highest
+    // generation can satisfy the desired inventory on the next attempt.
+    let mut latest = existing
+        .iter()
+        .filter(|(_, slice)| slice.spec.pool.generation == generation);
     let unchanged = !expected.is_empty()
-        && existing.len() == expected.len()
-        && generations.len() == 1
-        && existing.iter().all(|(name, slice)| {
+        && latest.clone().count() == expected.len()
+        && latest.all(|(name, slice)| {
             expected.get(*name).is_some_and(|&desired| {
                 let mut current = slice.spec.clone();
                 current.pool.generation = desired.pool.generation;
@@ -634,12 +639,11 @@ fn pool_generation(
                     || canonicalize_slice_spec(current) == canonicalize_slice_spec(desired.clone())
             })
         });
-    if unchanged && let Some(generation) = generations.first() {
-        return Ok(*generation);
+    if unchanged {
+        return Ok(generation);
     }
 
-    let current = generations.into_iter().max().unwrap_or(0);
-    current
+    generation
         .checked_add(1)
         .ok_or_else(|| invalid_pool_error(pool_name, "generation cannot be incremented"))
 }

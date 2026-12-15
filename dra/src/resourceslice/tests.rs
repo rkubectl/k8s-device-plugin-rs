@@ -125,6 +125,26 @@ fn widgets(count: usize) -> Vec<PoolDevice> {
         .collect()
 }
 
+async fn reply_to_write(
+    handle: &mut MockKubeHandle,
+    method: http::Method,
+) -> resourcev1::ResourceSlice {
+    let (request, send) = tokio::time::timeout(Duration::from_secs(2), handle.next_request())
+        .await
+        .expect("slice write before timeout")
+        .expect("slice write");
+    assert_eq!(request.method(), method);
+    let bytes = request.into_body().collect().await.unwrap().to_bytes();
+    let mut slice = json::from_slice::<resourcev1::ResourceSlice>(&bytes).unwrap();
+    let metadata = slice.metadata_mut();
+    metadata.uid = Some(format!("uid-{}", metadata.name.as_deref().unwrap()));
+    metadata.resource_version = Some("8".into());
+    send.send_response(http::Response::new(client::Body::from(
+        json::to_vec(&slice).unwrap(),
+    )));
+    slice
+}
+
 async fn request_body_json(request: http::Request<client::Body>) -> json::Value {
     let bytes = request
         .into_body()
@@ -1118,13 +1138,12 @@ async fn assert_slice_migration(old_names: [&str; 2]) {
 }
 
 #[tokio::test]
-async fn migrate_legacy_slice_creates_new_generation_before_conditional_delete() {
+async fn migration_retries_only_the_stale_delete_after_a_conflict() {
     let (publisher, mut handle) = mock_publisher(one_pool(
         "pool/tenant-a",
         vec![PoolDevice::new("widget-0".parse().unwrap())],
     ));
     let script = async {
-        respond(&mut handle, 200, &node("node-0", "node-uid-0")).await;
         let legacy = owned_slice(
             "legacy-slice",
             4,
@@ -1132,42 +1151,63 @@ async fn migrate_legacy_slice_creates_new_generation_before_conditional_delete()
             1,
             vec![device("widget-0")],
         );
-        respond(&mut handle, 200, &resource_slice_list(vec![legacy])).await;
-        let (request, send) = handle.next_request().await.unwrap();
-        assert_eq!(request.method(), http::Method::POST);
-        let body = request_body_json(request).await;
-        assert_eq!(body["spec"]["pool"]["generation"], 5);
-        assert_eq!(body["spec"]["pool"]["name"], "pool/tenant-a");
-        assert!(body["metadata"]["name"].as_str().unwrap().len() <= 63);
-        send.send_response(http::Response::new(client::Body::from(
-            json::to_vec(&body).unwrap(),
-        )));
-        let (request, send) = handle.next_request().await.unwrap();
-        assert_eq!(request.method(), http::Method::DELETE);
-        assert!(request.uri().path().ends_with("/legacy-slice"));
-        let body = request_body_json(request).await;
+        let mut listed = resource_slice_list(vec![legacy]);
+        respond(&mut handle, 200, &node("node-0", "node-uid-0")).await;
+        respond(&mut handle, 200, &listed).await;
+        let created = reply_to_write(&mut handle, http::Method::POST).await;
+        assert_eq!(created.spec.pool.generation, 5);
+        assert_eq!(created.spec.pool.name, "pool/tenant-a");
+        assert!(created.metadata.name.as_deref().unwrap().len() <= 63);
+
+        let conflict = kube::core::Status::failure("replacement object", "Conflict").with_code(409);
+        let delete = respond(&mut handle, 409, &conflict).await;
+        assert_eq!(delete.method(), http::Method::DELETE);
+        assert!(delete.uri().path().ends_with("/legacy-slice"));
         assert_eq!(
-            body["preconditions"],
+            request_body_json(delete).await["preconditions"],
             json::json!({"uid": "uid-legacy-slice", "resourceVersion": "7"})
         );
-        send.send_response(
-            http::Response::builder()
-                .status(409)
-                .body(client::Body::from(
-                    json::to_vec(&metav1::Status {
-                        code: Some(409),
-                        reason: Some("Conflict".into()),
-                        message: Some("replacement object".into()),
-                        status: Some("Failure".into()),
-                        ..default()
-                    })
-                    .unwrap(),
-                ))
-                .unwrap(),
+
+        // The next list sees both generations and fresh deletion preconditions.
+        let metadata = listed.items[0].metadata_mut();
+        metadata.uid = Some("replacement-uid".into());
+        metadata.resource_version = Some("9".into());
+        listed.items.push(created);
+        respond(&mut handle, 200, &node("node-0", "node-uid-0")).await;
+        respond(&mut handle, 200, &listed).await;
+        let retry = respond(&mut handle, 200, &listed.items[0]).await;
+        assert_eq!(retry.method(), http::Method::DELETE);
+        assert!(retry.uri().path().ends_with("/legacy-slice"));
+        assert_eq!(
+            request_body_json(retry).await["preconditions"],
+            json::json!({"uid": "replacement-uid", "resourceVersion": "9"})
         );
     };
-    let (_, result) = tokio::join!(script, publisher.publish_once());
-    assert!(matches!(result, Err(kube::Error::Api(status)) if status.code == 409));
+    let work = async {
+        let result = publisher.publish_once().await;
+        assert!(matches!(result, Err(kube::Error::Api(status)) if status.code == 409));
+        publisher.publish_once().await.unwrap();
+    };
+    tokio::pin!(script, work);
+    tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(script, work) })
+        .await
+        .unwrap();
+}
+
+#[test]
+fn older_slices_cannot_complete_the_highest_generation() {
+    let desired = [(POOL_SLICES[0], "widget-0"), (POOL_SLICES[1], "widget-1")].map(|(name, id)| {
+        (
+            name.to_owned(),
+            owned_slice(name, 0, "pool-0", 2, vec![device(id)]),
+        )
+    });
+    let mut first = desired[0].1.clone();
+    first.spec.pool.generation = 5;
+    let mut second = desired[1].1.clone();
+    second.spec.pool.generation = 4;
+    let existing = [(&desired[0].0, &first), (&desired[1].0, &second)];
+    assert_eq!(pool_generation(&existing, "pool-0", &desired).unwrap(), 6);
 }
 
 #[tokio::test]
