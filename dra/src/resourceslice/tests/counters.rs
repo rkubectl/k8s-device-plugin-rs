@@ -80,6 +80,51 @@ async fn assert_no_writes(handle: &mut MockKubeHandle) {
 }
 
 #[tokio::test]
+async fn dropped_counter_fields_block_the_whole_pool_until_inventory_changes() {
+    let (mut publisher, mut handle) = snapshot_publisher(paired_cards());
+    let owner = node("node-0", "node-uid-0");
+    let script = async {
+        respond(&mut handle, 200, &owner).await;
+        respond(&mut handle, 200, &resource_slice_list(vec![])).await;
+        let devices = reply_to_write(&mut handle, http::Method::POST).await;
+        let counters = reply_to_write_with(&mut handle, http::Method::POST, |spec| {
+            spec.shared_counters = None;
+        })
+        .await;
+        let listed = resource_slice_list(vec![devices, counters]);
+        for _ in 0..2 {
+            assert_eq!(
+                respond(&mut handle, 200, &owner).await.method(),
+                http::Method::GET
+            );
+            respond(&mut handle, 200, &listed).await;
+        }
+        let stored = reply_to_write_with(&mut handle, http::Method::PUT, |spec| {
+            spec.devices.as_mut().unwrap()[0].consumes_counters = None;
+        })
+        .await;
+        assert_eq!(stored.spec.pool.generation, 2);
+    };
+    let work = async {
+        for _ in 0..2 {
+            let error = publisher.publish_once().await.unwrap_err().to_string();
+            assert!(error.contains(POOL_SLICES[1]), "{error}");
+            assert!(error.contains("spec.sharedCounters"), "{error}");
+        }
+        let mut changed = paired_cards();
+        changed.shared_counters[0] = counter_set("pair-a", 3);
+        publisher.resource_pool = Arc::new(SnapshotPool(changed));
+        let error = publisher.publish_once().await.unwrap_err().to_string();
+        assert!(error.contains(POOL_SLICES[0]), "{error}");
+        assert!(error.contains("spec.devices.consumesCounters"), "{error}");
+    };
+    tokio::pin!(script, work);
+    tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(script, work) })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn counters_and_devices_publish_separately_and_second_poll_is_unchanged() {
     let (publisher, mut handle) = snapshot_publisher(paired_cards());
     let script = async {
@@ -200,32 +245,36 @@ async fn fractional_capacity_and_counters_converge_across_server_notation() {
     let script = async {
         respond(&mut handle, 200, &node("node-0", "node-uid-0")).await;
         respond(&mut handle, 200, &resource_slice_list(vec![])).await;
-        let mut devices = reply_to_write(&mut handle, http::Method::POST).await;
-        let mut counters = reply_to_write(&mut handle, http::Method::POST).await;
-        let device = &mut devices.spec.devices.as_mut().unwrap()[0];
-        let capacity = &mut device
-            .capacity
-            .as_mut()
-            .unwrap()
-            .get_mut("memory")
-            .unwrap()
-            .value;
-        assert_eq!(capacity.0, "1536Mi");
-        capacity.0 = "1610612736".into();
-        let consumption = &mut device.consumes_counters.as_mut().unwrap()[0]
-            .counters
-            .get_mut("cards")
-            .unwrap()
-            .value;
-        assert_eq!(consumption.0, "125m");
-        consumption.0 = "0.125".into();
-        let shared = &mut counters.spec.shared_counters.as_mut().unwrap()[0]
-            .counters
-            .get_mut("cards")
-            .unwrap()
-            .value;
-        assert_eq!(shared.0, "500m");
-        shared.0 = "5e-1".into();
+        let devices = reply_to_write_with(&mut handle, http::Method::POST, |spec| {
+            let device = &mut spec.devices.as_mut().unwrap()[0];
+            let capacity = &mut device
+                .capacity
+                .as_mut()
+                .unwrap()
+                .get_mut("memory")
+                .unwrap()
+                .value;
+            assert_eq!(capacity.0, "1536Mi");
+            capacity.0 = "1610612736".into();
+            let consumption = &mut device.consumes_counters.as_mut().unwrap()[0]
+                .counters
+                .get_mut("cards")
+                .unwrap()
+                .value;
+            assert_eq!(consumption.0, "125m");
+            consumption.0 = "0.125".into();
+        })
+        .await;
+        let counters = reply_to_write_with(&mut handle, http::Method::POST, |spec| {
+            let shared = &mut spec.shared_counters.as_mut().unwrap()[0]
+                .counters
+                .get_mut("cards")
+                .unwrap()
+                .value;
+            assert_eq!(shared.0, "500m");
+            shared.0 = "5e-1".into();
+        })
+        .await;
         respond(&mut handle, 200, &node("node-0", "node-uid-0")).await;
         respond(
             &mut handle,

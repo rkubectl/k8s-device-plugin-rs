@@ -129,20 +129,139 @@ async fn reply_to_write(
     handle: &mut MockKubeHandle,
     method: http::Method,
 ) -> resourcev1::ResourceSlice {
+    reply_to_write_with(handle, method, |_| {}).await
+}
+
+async fn reply_to_write_with(
+    handle: &mut MockKubeHandle,
+    method: http::Method,
+    change: impl FnOnce(&mut resourcev1::ResourceSliceSpec),
+) -> resourcev1::ResourceSlice {
     let (request, send) = tokio::time::timeout(Duration::from_secs(2), handle.next_request())
         .await
         .expect("slice write before timeout")
         .expect("slice write");
     assert_eq!(request.method(), method);
+    assert!(!request.uri().query().unwrap_or_default().contains("dryRun"));
     let bytes = request.into_body().collect().await.unwrap().to_bytes();
     let mut slice = json::from_slice::<resourcev1::ResourceSlice>(&bytes).unwrap();
     let metadata = slice.metadata_mut();
     metadata.uid = Some(format!("uid-{}", metadata.name.as_deref().unwrap()));
     metadata.resource_version = Some("8".into());
+    change(&mut slice.spec);
     send.send_response(http::Response::new(client::Body::from(
         json::to_vec(&slice).unwrap(),
     )));
     slice
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropped_constraints_block_initial_readiness_until_a_successful_retry() {
+    let (publisher, mut handle) = inventory_publisher(vec![constrained_widget()]);
+    let ready = Arc::new(AtomicBool::new(false));
+    let task = publisher.spawn_with_initial_publication(Some(ready.clone()));
+    let owner = node("node-0", "node-uid-0");
+    respond(&mut handle, 200, &owner).await;
+    respond(&mut handle, 200, &resource_slice_list(vec![])).await;
+    let stored = reply_to_write_with(&mut handle, http::Method::POST, |spec| {
+        spec.devices = Some(vec![device("widget-0")]);
+    })
+    .await;
+    let mut listed = resource_slice_list(vec![stored]);
+    for _ in 0..2 {
+        let req = respond(&mut handle, 200, &owner).await;
+        assert_eq!(req.method(), http::Method::GET);
+        assert!(!ready.load(Ordering::Relaxed));
+        respond(&mut handle, 200, &listed).await;
+    }
+    // A new resource version allows a fresh attempt.
+    listed.items[0].metadata.resource_version = Some("9".into());
+    let req = respond(&mut handle, 200, &owner).await;
+    assert_eq!(req.method(), http::Method::GET);
+    assert!(!ready.load(Ordering::Relaxed));
+    respond(&mut handle, 200, &listed).await;
+    let fixed = reply_to_write(&mut handle, http::Method::PUT).await;
+    let widget = &fixed.spec.devices.unwrap()[0];
+    assert!(widget.taints.is_some());
+    assert!(widget.binding_conditions.is_some());
+    assert!(widget.binding_failure_conditions.is_some());
+    assert_eq!(widget.binds_to_node, Some(true));
+    let req = respond(&mut handle, 200, &owner).await;
+    assert_eq!(req.method(), http::Method::GET);
+    assert!(ready.load(Ordering::Relaxed));
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropped_fields_on_replace_require_a_successful_dry_run_before_retry() {
+    let (publisher, mut handle) = inventory_publisher(vec![constrained_widget()]);
+    let owner = node("node-0", "node-uid-0");
+    let script = async {
+        let current = owned_slice(POOL_SLICES[0], 4, "pool-0", 1, vec![device("widget-0")]);
+        let legacy = owned_slice("legacy", 3, "pool-0", 1, vec![device("old")]);
+        respond(&mut handle, 200, &owner).await;
+        respond(
+            &mut handle,
+            200,
+            &resource_slice_list(vec![current, legacy.clone()]),
+        )
+        .await;
+        let stored = reply_to_write_with(&mut handle, http::Method::PUT, |spec| {
+            assert_eq!(spec.pool.generation, 5);
+            spec.devices = Some(vec![device("widget-0")]);
+        })
+        .await;
+        let listed = resource_slice_list(vec![stored, legacy]);
+        for supported in [false, true] {
+            assert_eq!(
+                respond(&mut handle, 200, &owner).await.method(),
+                http::Method::GET
+            );
+            respond(&mut handle, 200, &listed).await;
+            let (probe, send) = handle.next_request().await.unwrap();
+            assert_eq!(probe.method(), http::Method::PUT);
+            assert!(probe.uri().query().unwrap().contains("dryRun=All"));
+            let mut body = request_body_json(probe).await;
+            assert_eq!(body["metadata"]["resourceVersion"], "8");
+            assert_eq!(body["spec"]["pool"]["generation"], 6);
+            assert_eq!(body["spec"]["devices"][0]["bindsToNode"], true);
+            if !supported {
+                body["spec"]["devices"] = json::json!([{"name":"widget-0"}]);
+            }
+            send.send_response(http::Response::new(client::Body::from(
+                json::to_vec(&body).unwrap(),
+            )));
+        }
+        let saved = reply_to_write(&mut handle, http::Method::PUT).await;
+        assert_eq!(saved.spec.pool.generation, 6);
+        let delete = respond(&mut handle, 200, &listed.items[1]).await;
+        assert_eq!(delete.method(), http::Method::DELETE);
+        assert!(delete.uri().path().ends_with("/legacy"));
+    };
+    let work = async {
+        for _ in 0..2 {
+            let error = publisher.publish_once().await.unwrap_err().to_string();
+            for field in [
+                "pool-0",
+                POOL_SLICES[0],
+                "taints",
+                "bindingConditions",
+                "bindingFailureConditions",
+                "bindsToNode",
+            ] {
+                assert!(error.contains(field), "{error}");
+            }
+            tokio::time::advance(DEFAULT_RETRY_MAX_DELAY).await;
+        }
+        publisher.publish_once().await.unwrap();
+    };
+    tokio::pin!(script, work);
+    tokio::time::timeout(Duration::from_secs(90), async {
+        tokio::join!(script, work)
+    })
+    .await
+    .unwrap();
 }
 
 async fn request_body_json(request: http::Request<client::Body>) -> json::Value {
@@ -584,6 +703,17 @@ impl ResourcePool for TaintedInventory {
     async fn inventory(&self) -> BTreeMap<PoolName, Vec<InventoryDevice>> {
         BTreeMap::from([("pool-0".parse().unwrap(), self.0.clone())])
     }
+}
+
+fn constrained_widget() -> InventoryDevice {
+    use k8s_device_plugin_dra_core::DeviceBinding;
+
+    tainted_widget().with_binding(
+        DeviceBinding::new()
+            .with_condition("example.com/Ready")
+            .with_failure_condition("example.com/Failed")
+            .with_node_binding(),
+    )
 }
 
 fn tainted_widget() -> InventoryDevice {

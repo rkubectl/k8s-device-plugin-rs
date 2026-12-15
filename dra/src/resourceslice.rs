@@ -3,6 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use kube::Resource as _;
+use parking_lot::Mutex;
 use tokio::sync::mpsc;
 
 use super::*;
@@ -11,8 +12,10 @@ use counters::MAX_COUNTER_SETS_PER_SLICE;
 use counters::consumptions_to_wire;
 use counters::counter_sets_to_wire;
 use counters::validate_counter_references;
+use stored::DroppedFields;
 
 mod counters;
+mod stored;
 
 /// Devices change far less often than a device's health status, so this
 /// defaults meaningfully longer than `DevicePluginService`'s 5s health-poll
@@ -178,12 +181,12 @@ fn canonicalize_devices(mut devices: Vec<resourcev1::Device>) -> Vec<resourcev1:
 
 /// Keep the API server's defaulted timestamp for an unchanged taint. Replacing
 /// it on each poll would reset toleration deadlines and continuously republish.
-fn preserve_taint_times(
+fn preserve_taint_times<'a>(
     mut desired: Vec<resourcev1::Device>,
-    existing: &[(&String, &resourcev1::ResourceSlice)],
+    existing: impl IntoIterator<Item = &'a resourcev1::ResourceSlice>,
 ) -> Vec<resourcev1::Device> {
     let mut current_devices = BTreeMap::new();
-    for (_, slice) in existing {
+    for slice in existing {
         for device in slice.spec.devices.iter().flatten() {
             let current = current_devices
                 .entry(&device.name)
@@ -243,6 +246,7 @@ pub struct ResourceSlicePublisher {
     retry_max_delay: Duration,
     publish_trigger: ResourceSlicePublishTrigger,
     publish_requests: mpsc::Receiver<()>,
+    dropped_fields: Mutex<BTreeMap<PoolName, DroppedFields>>,
 }
 
 impl fmt::Debug for ResourceSlicePublisher {
@@ -271,6 +275,7 @@ impl ResourceSlicePublisher {
             retry_max_delay: DEFAULT_RETRY_MAX_DELAY,
             publish_trigger: ResourceSlicePublishTrigger(sender),
             publish_requests,
+            dropped_fields: default(),
         }
     }
 
@@ -323,7 +328,11 @@ impl ResourceSlicePublisher {
         let mut failed_pools = BTreeSet::new();
         let mut conflicting_names = BTreeSet::new();
         let mut first_error = None;
-        for (pool_name, inventory) in self.resource_pool.snapshot().await {
+        let snapshot = self.resource_pool.snapshot().await;
+        self.dropped_fields
+            .lock()
+            .retain(|pool, _| snapshot.contains_key(pool));
+        for (pool_name, inventory) in snapshot {
             if let Err(error) = self
                 .reconcile_pool(
                     &resource_slices,
@@ -397,7 +406,8 @@ impl ResourceSlicePublisher {
             .iter()
             .filter(|(_, slice)| slice.spec.pool.name == pool_name.as_str())
             .collect::<Vec<_>>();
-        let wire_devices = preserve_taint_times(wire_devices, &pool_existing);
+        let wire_devices =
+            preserve_taint_times(wire_devices, pool_existing.iter().map(|(_, slice)| *slice));
         let chunk_size = if wire_devices
             .iter()
             .any(|device| device.taints.is_some() || device.consumes_counters.is_some())
@@ -419,6 +429,7 @@ impl ResourceSlicePublisher {
             ));
         }
         if chunks.is_empty() {
+            self.dropped_fields.lock().remove(pool_name);
             return Ok(());
         }
         let slice_count = i64::try_from(chunks.len())
@@ -466,23 +477,30 @@ impl ResourceSlicePublisher {
         }
 
         let generation = pool_generation(&pool_existing, pool_name, &desired)?;
+        // A later slice may have lost fields. Check it before writing the first.
+        self.check_previous_write(api, pool_name, &desired, existing, generation)
+            .await?;
         let pp = api::PostParams::default();
         for (name, mut desired) in desired {
             desired.spec.pool.generation = generation;
-            match existing.remove(&name) {
+            let stored = if let Some(current) = existing.remove(&name) {
                 // Keeping the generation means every normalized spec already matches.
-                Some(current)
-                    if current.spec.pool.generation == generation
-                        && current.owner_references() == desired.owner_references() => {}
-                Some(mut current) => {
-                    current.metadata_mut().owner_references =
-                        desired.metadata_mut().owner_references.take();
-                    current.spec = desired.spec;
-                    api.replace(&name, &pp, &current).await?;
+                if current.spec.pool.generation == generation
+                    && current.owner_references() == desired.owner_references()
+                {
+                    continue;
                 }
-                None => {
-                    api.create(&pp, &desired).await?;
-                }
+                prepare_replacement(&mut desired, current.metadata);
+                api.replace(&name, &pp, &desired).await?
+            } else {
+                api.create(&pp, &desired).await?
+            };
+            if let Some(dropped) = DroppedFields::detect(name, desired.spec, stored) {
+                let error = dropped.error(pool_name);
+                self.dropped_fields
+                    .lock()
+                    .insert(pool_name.clone(), dropped);
+                return Err(error);
             }
         }
         Ok(())
@@ -555,6 +573,11 @@ async fn delete_stale_slice(
         Err(kube::Error::Api(status)) if status.code == 404 => Ok(()),
         Err(error) => Err(error),
     }
+}
+
+fn prepare_replacement(slice: &mut resourcev1::ResourceSlice, mut metadata: metav1::ObjectMeta) {
+    metadata.owner_references = slice.metadata.owner_references.take();
+    slice.metadata = metadata;
 }
 
 fn invalid_pool_error(pool_name: &str, reason: &str) -> kube::Error {

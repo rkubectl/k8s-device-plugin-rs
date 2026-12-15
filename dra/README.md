@@ -216,6 +216,19 @@ and check `spec.pool.name` instead of parsing or storing generated object names.
 The publisher refuses to replace a slice belonging to a different pool.
 Zero polling and publisher retry intervals are clamped to one millisecond.
 
+The publisher checks the spec returned by each create or replace. If the
+API server drops or changes scheduling constraints, `publish_once()` returns
+an error naming the pool, slice and affected fields. The failure blocks
+initial readiness and stale cleanup for that pool. Other pools continue
+to reconcile. Kubernetes may already expose the incomplete slice to the
+scheduler, so verify feature gates before enabling a policy.
+
+While the affected slice and its desired spec remain unchanged, the
+publisher skips writes to that pool. Once the maximum retry delay has
+elapsed, it probes support with a dry-run replacement. A successful probe
+allows the real write in the same reconciliation. A changed desired spec
+or a new version of the affected slice allows an earlier retry.
+
 `PoolDevice::health` is informational backend state and does not exclude devices
 from DRA publication or scheduling. Omit unavailable devices from inventory or
 use explicit device taints; allocated-device health uses the independent
