@@ -15,6 +15,15 @@ use super::*;
 
 mod counters;
 
+const POOL_SLICES: [&str; 2] = [
+    "00000-example.com-node-0-908ab3b00bbdb582",
+    "00001-example.com-node-0-908ab3b00bbdb582",
+];
+const PADDED_SLICES: [&str; 2] = [
+    "slice-00000000000000000000-example-com-node-0--908ab3b00bbdb582",
+    "slice-00000000000000000001-example-com-node-0--908ab3b00bbdb582",
+];
+
 #[test]
 fn owned_device_conversion_preserves_typed_attributes_and_capacity() {
     use k8s_device_plugin_dra_core::Quantity;
@@ -174,13 +183,7 @@ async fn publish_once_is_a_noop_when_existing_pool_is_complete() {
 
     let script = async {
         respond(&mut handle, 200, &node("node-0", "node-uid-0")).await;
-        let existing = owned_slice(
-            &slice_name("example.com", "node-0", "pool-0", 0),
-            4,
-            "pool-0",
-            1,
-            vec![device("widget-0")],
-        );
+        let existing = owned_slice(POOL_SLICES[0], 4, "pool-0", 1, vec![device("widget-0")]);
         respond(&mut handle, 200, &resource_slice_list(vec![existing])).await;
 
         let extra = tokio::time::timeout(Duration::from_millis(50), handle.next_request()).await;
@@ -207,7 +210,7 @@ async fn publish_once_is_a_noop_when_existing_devices_are_reordered() {
     let script = async {
         respond(&mut handle, 200, &node("node-0", "node-uid-0")).await;
         let existing = owned_slice(
-            &slice_name("example.com", "node-0", "pool-0", 0),
+            POOL_SLICES[0],
             4,
             "pool-0",
             1,
@@ -235,13 +238,7 @@ async fn publish_once_repairs_the_owner_without_advancing_the_generation() {
 
     let script = async {
         respond(&mut handle, 200, &node("node-0", "new-node-uid")).await;
-        let existing = owned_slice(
-            &slice_name("example.com", "node-0", "pool-0", 0),
-            4,
-            "pool-0",
-            1,
-            vec![device("widget-0")],
-        );
+        let existing = owned_slice(POOL_SLICES[0], 4, "pool-0", 1, vec![device("widget-0")]);
         respond(&mut handle, 200, &resource_slice_list(vec![existing])).await;
         let (replace, send) = handle.next_request().await.unwrap();
         assert_eq!(replace.method(), http::Method::PUT);
@@ -273,13 +270,7 @@ async fn publish_once_updates_changed_pool_with_next_generation() {
 
     let script = async {
         respond(&mut handle, 200, &node("node-0", "node-uid-0")).await;
-        let existing = owned_slice(
-            &slice_name("example.com", "node-0", "pool-0", 0),
-            4,
-            "pool-0",
-            1,
-            vec![device("widget-0")],
-        );
+        let existing = owned_slice(POOL_SLICES[0], 4, "pool-0", 1, vec![device("widget-0")]);
         respond(&mut handle, 200, &resource_slice_list(vec![existing])).await;
 
         let (replace_request, send) = handle.next_request().await.expect("replace request sent");
@@ -333,13 +324,7 @@ async fn publish_once_completes_new_generation_before_deleting_stale_slices() {
 
     let script = async {
         respond(&mut handle, 200, &node("node-0", "node-uid-0")).await;
-        let current = owned_slice(
-            &slice_name("example.com", "node-0", "pool-0", 0),
-            4,
-            "pool-0",
-            1,
-            vec![device("widget-old")],
-        );
+        let current = owned_slice(POOL_SLICES[0], 4, "pool-0", 1, vec![device("widget-old")]);
         let stale = owned_slice(
             "example.com-node-0-removed-pool",
             3,
@@ -610,13 +595,7 @@ fn tainted_slice(effect: &str) -> resourcev1::ResourceSlice {
         time_added: Some(metav1::Time("2026-10-23T10:00:00Z".parse().unwrap())),
         ..default()
     }]);
-    owned_slice(
-        &slice_name("example.com", "node-0", "pool-0", 0),
-        4,
-        "pool-0",
-        1,
-        vec![device],
-    )
+    owned_slice(POOL_SLICES[0], 4, "pool-0", 1, vec![device])
 }
 
 #[test]
@@ -817,13 +796,7 @@ async fn newly_added_taint_converges_after_server_defaults_its_time() {
     let (publisher, mut handle) = inventory_publisher(vec![tainted_widget()]);
     let script = async {
         respond(&mut handle, 200, &node("node-0", "node-uid-0")).await;
-        let existing = owned_slice(
-            &slice_name("example.com", "node-0", "pool-0", 0),
-            4,
-            "pool-0",
-            1,
-            vec![device("widget-0")],
-        );
+        let existing = owned_slice(POOL_SLICES[0], 4, "pool-0", 1, vec![device("widget-0")]);
         respond(&mut handle, 200, &resource_slice_list(vec![existing])).await;
         let (request, send) = handle.next_request().await.unwrap();
         let mut body = request_body_json(request).await;
@@ -954,13 +927,7 @@ async fn binding_condition_order_and_default_false_do_not_advance_generation() {
         ]);
         device.binding_failure_conditions = Some(vec![]);
         device.binds_to_node = Some(false);
-        let existing = owned_slice(
-            &slice_name("example.com", "node-0", "pool-0", 0),
-            4,
-            "pool-0",
-            1,
-            vec![device],
-        );
+        let existing = owned_slice(POOL_SLICES[0], 4, "pool-0", 1, vec![device]);
         respond(&mut handle, 200, &resource_slice_list(vec![existing])).await;
         assert!(
             tokio::time::timeout(Duration::from_millis(50), handle.next_request())
@@ -1010,67 +977,85 @@ async fn adding_binding_conditions_advances_generation_and_preserves_taints() {
 }
 
 #[test]
-fn slice_names_are_bounded_dns_safe_and_disambiguate_components() {
-    let longest_node = [
-        "a".repeat(63),
-        "b".repeat(63),
-        "c".repeat(63),
-        "d".repeat(61),
-    ]
-    .join(".");
-    for index in [0, 1, usize::MAX] {
-        let name = slice_name(
-            &"d".repeat(63),
-            &longest_node,
-            &longest_node.replace('.', "/"),
-            index,
-        );
-        assert!(name.len() <= 63);
-        assert!(
-            name.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        );
-        assert!(!name.ends_with('-'));
-        assert_eq!(
-            name,
-            slice_name(
-                &"d".repeat(63),
-                &longest_node,
-                &longest_node.replace('.', "/"),
-                index
-            )
-        );
+fn slice_names_preserve_dots_and_hash_the_full_identity() {
+    let first =
+        |driver: &str, node: &str, pool: &str| slice_names(driver, node, pool, 1).next().unwrap();
+    assert_eq!(
+        first("dra.example.com", "worker-01", "worker-01"),
+        "00000-dra.example.com-worker-01-14008a39d2bec005"
+    );
+    assert_ne!(first("driver", "a", "b-c"), first("driver", "a-b", "c"));
+    assert_ne!(
+        first("driver", "node", "pool/tenant-a"),
+        first("driver", "node", "pool-tenant-a")
+    );
+    let driver = "d".repeat(63);
+    let node = "n".repeat(253);
+    let name = first(&driver, &node, "pool");
+    assert_eq!(name.len(), 63);
+    assert_ne!(name, first(&driver, &node, "other"));
+    assert_ne!(name, first(&driver, "other", "pool"));
+    assert_ne!(name, first(&format!("{}e", "d".repeat(62)), &node, "pool"));
+}
+
+#[test]
+fn truncating_dotted_names_keeps_valid_dns_subdomains() {
+    // The readable part has 40 bytes with a five-digit index.
+    for driver in [
+        format!("{}.com", "a".repeat(39)),
+        format!("{}.a---b", "a".repeat(37)),
+    ] {
+        let name = slice_names(&driver, "node", "pool", 1).next().unwrap();
+        assert!(name.parse::<DriverName>().is_ok(), "{name}");
     }
-    assert_ne!(
-        slice_name("driver", "node", "a", 1),
-        slice_name("driver", "node", "a-1", 0)
-    );
-    assert_ne!(
-        slice_name("driver", "a", "b-c", 0),
-        slice_name("driver", "a-b", "c", 0)
-    );
-    assert_ne!(
-        slice_name("driver", "node", "pool/tenant-a", 0),
-        slice_name("driver", "node", "pool-tenant-a", 0)
-    );
-    let names = (0..=12)
-        .map(|i| slice_name("driver", "node", "pool", i))
-        .collect::<Vec<_>>();
-    assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
-    assert!(slice_name("driver", "node", "pool", 999) < slice_name("driver", "node", "pool", 1000));
-    assert!(slice_name("driver", "node", "pool", 0).starts_with("slice-00000000000000000000-"));
-    assert!(slice_name("driver", "node", "pool", usize::MAX).len() <= 63);
+}
+
+#[test]
+fn slice_indices_sort_numerically_and_expand_together() {
+    let names = |count| slice_names("example.com", "node-0", "pool-0", count);
+    assert!(names(2).eq(POOL_SLICES));
+    assert!(names(16).nth(10).unwrap().starts_with("0000a-"));
+    let mut indices = names(17);
+    let previous = indices.nth(15).unwrap();
+    let next = indices.next().unwrap();
+    assert!(previous.starts_with("0000f-"));
+    assert!(next.starts_with("00010-"));
+    assert!(previous < next);
+    assert!(names(0x100000).next().unwrap().starts_with("00000-"));
+    assert!(names(0x100001).next().unwrap().starts_with("000000-"));
+    let name = slice_names(&"d".repeat(63), "node", "pool", usize::MAX)
+        .next()
+        .unwrap();
+    assert_eq!(name.len(), 63);
 }
 
 #[tokio::test]
 async fn migrate_unpadded_chunks_then_reconcile_without_writes() {
+    assert_slice_migration([
+        "slice-0-example-com-node-0-pool-0-908ab3b00bbdb582",
+        "slice-1-example-com-node-0-pool-0-908ab3b00bbdb582",
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn migrate_padded_chunks_then_reconcile_without_writes() {
+    assert_slice_migration(PADDED_SLICES).await;
+}
+
+#[test]
+fn rollback_to_padded_names_advances_generation_even_with_unchanged_devices() {
+    let compact = owned_slice(POOL_SLICES[0], 5, "pool-0", 1, vec![device("widget-0")]);
+    let padded = owned_slice(PADDED_SLICES[0], 0, "pool-0", 1, vec![device("widget-0")]);
+    let existing = [(compact.metadata.name.as_ref().unwrap(), &compact)];
+    let desired = [(PADDED_SLICES[0].to_owned(), padded)];
+    assert_eq!(pool_generation(&existing, "pool-0", &desired).unwrap(), 6);
+}
+
+async fn assert_slice_migration(old_names: [&str; 2]) {
     let (publisher, mut handle) = mock_publisher(one_pool("pool-0", widgets(129)));
     let script = async {
         respond(&mut handle, 200, &node("node-0", "node-uid-0")).await;
-        let old_names = [
-            "slice-0-example-com-node-0-pool-0-908ab3b00bbdb582",
-            "slice-1-example-com-node-0-pool-0-908ab3b00bbdb582",
-        ];
         let old = old_names
             .iter()
             .enumerate()
@@ -1087,14 +1072,11 @@ async fn migrate_unpadded_chunks_then_reconcile_without_writes() {
             .collect();
         respond(&mut handle, 200, &resource_slice_list(old)).await;
         let mut created = Vec::new();
-        for index in 0..2 {
+        for name in POOL_SLICES {
             let (request, send) = handle.next_request().await.unwrap();
             assert_eq!(request.method(), http::Method::POST);
             let body = request_body_json(request).await;
-            assert_eq!(
-                body["metadata"]["name"],
-                slice_name("example.com", "node-0", "pool-0", index)
-            );
+            assert_eq!(body["metadata"]["name"], name);
             assert_eq!(body["spec"]["pool"]["generation"], 5);
             assert_eq!(body["spec"]["pool"]["resourceSliceCount"], 2);
             created.push(json::from_value::<resourcev1::ResourceSlice>(body.clone()).unwrap());
@@ -1197,7 +1179,7 @@ async fn refuse_cross_pool_name_collision_before_replacing_a_slice() {
     let script = async {
         respond(&mut handle, 200, &node("node-0", "node-uid-0")).await;
         let foreign = owned_slice(
-            &slice_name("example.com", "node-0", "pool-0", 0),
+            POOL_SLICES[0],
             4,
             "foreign-pool",
             1,

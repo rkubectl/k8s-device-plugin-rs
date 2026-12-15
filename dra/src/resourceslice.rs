@@ -27,15 +27,24 @@ const MAX_DEVICES_PER_ADVANCED_SLICE: usize = 64;
 const MAX_TAINTS_PER_DEVICE: usize = 16;
 const MAX_BINDING_CONDITIONS_PER_DEVICE: usize = 4;
 
-fn slice_name(driver_name: &str, node_name: &str, pool_name: &str, index: usize) -> String {
-    // '|' cannot occur in any validated component. Include the complete
-    // identity in the stable socket-name hash before truncating the prefix.
+fn slice_names(
+    driver_name: &str,
+    node_name: &str,
+    pool_name: &str,
+    count: usize,
+) -> impl Iterator<Item = String> {
+    // Match the Go controller's minimum width and keep lexical order across
+    // the entire pool, including shared-counter slices.
+    let width = format!("{:05x}", count.saturating_sub(1)).len();
+    // '|' cannot occur in any validated component. A 17-byte budget retains
+    // just the separator and the existing 16-digit identity hash.
     let identity = format!("{driver_name}|{node_name}|{pool_name}");
-    // Fixed width preserves numeric order under Kubernetes' lexical name sort.
-    let prefix = format!("slice-{index:020}-");
-    let suffix = k8s_device_plugin_core::sanitize_socket_name(&identity, 63 - prefix.len())
-        .replace('_', "-");
-    prefix + &suffix
+    let hash_suffix = k8s_device_plugin_core::sanitize_socket_name(&identity, 17);
+    let mut label = format!("{driver_name}-{node_name}");
+    label.truncate(63 - width - 1 - hash_suffix.len());
+    // Truncation may split a DNS component or leave a trailing dot.
+    let suffix = format!("{}{hash_suffix}", label.trim_end_matches(['.', '-']));
+    (0..count).map(move |index| format!("{index:0width$x}-{suffix}"))
 }
 
 fn inventory_device_to_wire(
@@ -415,8 +424,8 @@ impl ResourceSlicePublisher {
         let slice_count = i64::try_from(chunks.len())
             .map_err(|_| invalid_pool_error(pool_name, "requires too many ResourceSlices"))?;
         let mut desired = Vec::with_capacity(chunks.len());
-        for (index, (devices, shared_counters)) in chunks.into_iter().enumerate() {
-            let name = slice_name(&self.driver_name, &self.node_name, pool_name, index);
+        let names = slice_names(&self.driver_name, &self.node_name, pool_name, chunks.len());
+        for (name, (devices, shared_counters)) in names.zip(chunks) {
             let pool = resourcev1::ResourcePool {
                 generation: 0,
                 name: pool_name.to_string(),

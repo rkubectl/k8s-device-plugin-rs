@@ -461,12 +461,7 @@ async fn removing_counters_updates_devices_before_deleting_the_counter_slice() {
         assert_eq!(devices.spec.pool.resource_slice_count, 1);
         let (request, send) = handle.next_request().await.unwrap();
         assert_eq!(request.method(), http::Method::DELETE);
-        assert!(
-            request
-                .uri()
-                .path()
-                .ends_with(&slice_name("example.com", "node-0", "pool-0", 1))
-        );
+        assert!(request.uri().path().ends_with(POOL_SLICES[1]));
         assert_eq!(
             request_body_json(request).await["preconditions"]["resourceVersion"],
             "8"

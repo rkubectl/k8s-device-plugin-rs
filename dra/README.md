@@ -199,11 +199,18 @@ An omitted or false `adminAccess` field yields `false`. See
 [device taints](../docs/dra-device-taints.md#preparation-time-policy).
 
 Pool names may contain slash-separated DNS subdomains, up to 253 bytes total.
-ResourceSlice names use a bounded stable hash of the complete driver/node/pool
-identity and a zero-padded, 20-digit chunk index so lexical ordering follows
-numeric ordering. Upgrading from unpadded or other legacy names publishes
-the new generation before deleting old slices with UID/resourceVersion
-preconditions; it may briefly leave two generations visible to the scheduler.
+ResourceSlice names follow `<index>-<driver>-<node>-<hash>`, for example
+`00000-dra.example.com-worker-01-14008a39d2bec005` when the pool is also
+`worker-01`. The hexadecimal index starts at zero and uses at least five
+digits. It widens for the entire pool when needed so names sort in numeric
+order. The publisher truncates only the driver/node text to fit 63 bytes.
+The stable 64-bit hash covers the complete driver, node and pool names.
+
+When upgrading from the old `slice-` names or rolling back to v0.8.2, the
+publisher creates the new generation before deleting old slices with
+UID/resourceVersion preconditions. The scheduler may briefly see both
+generations. Select slices by `spec.driver` and `spec.nodeName` and check
+`spec.pool.name` instead of parsing or storing generated object names.
 The publisher refuses to replace a slice belonging to a different pool.
 Zero polling and publisher retry intervals are clamped to one millisecond.
 
