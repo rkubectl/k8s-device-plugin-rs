@@ -179,10 +179,16 @@ fn configure(plugin: DraPlugin) -> DraPlugin {
 The concurrency limit defaults to 16 API reads per kubelet RPC, not globally;
 zero clamps to one. Claim reads default to three attempts with a 50 ms delay;
 zero attempts clamps to one and zero delay is allowed. Only transient errors
-are retried. Publisher failure backoff defaults to a one-second base and a
-30-second maximum; the base is clamped to at least one millisecond and the
-maximum to at least the base. Success resets the backoff and uses the separate
-poll interval. Builders can be combined with metadata and health activation.
+are retried. Publisher backoff defaults to a one-second base and a
+30-second maximum. The base is clamped to at least one millisecond and the
+maximum to at least the base. Builders can be combined with metadata and
+health activation.
+
+If the only failures are local validation errors or Kubernetes `Invalid`
+responses, the publisher waits for the next poll or inventory notification.
+It still reports the error and keeps initial readiness pending. A retryable
+failure in any pool or during cleanup takes precedence and triggers exponential
+backoff. A cycle without retryable failures resets the delay.
 
 `ClaimResolver::new(client, driver_name)` exposes only that driver's allocations
 to the preparer. Allocation request references retain `/subrequest` suffixes;
@@ -224,10 +230,11 @@ to reconcile. Kubernetes may already expose the incomplete slice to the
 scheduler, so verify feature gates before enabling a policy.
 
 While the affected slice and its desired spec remain unchanged, the
-publisher skips writes to that pool. Once the maximum retry delay has
-elapsed, it probes support with a dry-run replacement. A successful probe
-allows the real write in the same reconciliation. A changed desired spec
-or a new version of the affected slice allows an earlier retry.
+publisher skips writes to that pool. On the first reconciliation after
+the maximum retry delay, it probes support with a dry-run replacement.
+A successful probe allows the real write in the same reconciliation.
+A changed desired spec or a new version of the affected slice allows an
+earlier retry.
 
 `PoolDevice::health` is informational backend state and does not exclude devices
 from DRA publication or scheduling. Omit unavailable devices from inventory or
@@ -361,9 +368,9 @@ plugin.run().await
 ```
 
 Chain `.with_poll_interval(std::time::Duration::from_secs(5))` on the plugin
-to change the interval after successful ResourceSlice reconciliations from
-the 30-second default. Intervals below one millisecond are clamped to one
-millisecond. Failure retry backoff is unchanged.
+to change the 30-second polling interval after success or invalid inventory.
+Intervals below one millisecond are clamped to one millisecond. Transient
+failures use the separate retry backoff.
 
 ### Publish on inventory changes
 

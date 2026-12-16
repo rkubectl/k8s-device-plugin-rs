@@ -1,5 +1,6 @@
 use http_body_util::BodyExt;
 use kube::client;
+use tokio::time::Instant;
 
 use k8s_device_plugin_dra_core::DeviceTaint;
 use k8s_device_plugin_dra_core::DeviceTaintEffect;
@@ -72,7 +73,9 @@ fn one_pool(pool_name: &str, devices: Vec<PoolDevice>) -> StaticPool {
     StaticPool(BTreeMap::from([(pool_name.parse().unwrap(), devices)]))
 }
 
-fn mock_publisher(resource_pool: StaticPool) -> (ResourceSlicePublisher, MockKubeHandle) {
+fn mock_publisher(
+    resource_pool: impl ResourcePool + 'static,
+) -> (ResourceSlicePublisher, MockKubeHandle) {
     let (client, handle) = mock_kube_client();
     let publisher = ResourceSlicePublisher::new(
         client,
@@ -158,6 +161,8 @@ async fn reply_to_write_with(
 #[tokio::test(start_paused = true)]
 async fn dropped_constraints_block_initial_readiness_until_a_successful_retry() {
     let (publisher, mut handle) = inventory_publisher(vec![constrained_widget()]);
+    // Poll twice before the dry-run probe is due.
+    let publisher = publisher.with_poll_interval(Duration::from_secs(5));
     let ready = Arc::new(AtomicBool::new(false));
     let task = publisher.spawn_with_initial_publication(Some(ready.clone()));
     let owner = node("node-0", "node-uid-0");
@@ -527,6 +532,104 @@ async fn publish_once_rejects_duplicate_devices_before_mutation() {
     let (_, result) = tokio::join!(script, publisher.publish_once());
     let error = result.expect_err("duplicate device names must fail");
     assert!(error.to_string().contains("duplicate device names"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn invalid_inventory_polls_and_wakes_for_a_corrected_snapshot() {
+    struct ChangingPool {
+        corrected: AtomicBool,
+    }
+
+    #[tonic::async_trait]
+    impl ResourcePool for ChangingPool {
+        async fn devices(&self) -> BTreeMap<PoolName, Vec<PoolDevice>> {
+            let mut devices = widgets(1);
+            if !self.corrected.load(Ordering::Relaxed) {
+                devices.extend(widgets(1));
+            }
+            BTreeMap::from([("pool-0".parse().unwrap(), devices)])
+        }
+    }
+
+    let pool = Arc::new(ChangingPool {
+        corrected: AtomicBool::new(false),
+    });
+    let (publisher, mut handle) = mock_publisher(pool.clone());
+    let interval = Duration::from_secs(60);
+    let publisher = publisher.with_poll_interval(interval);
+    let trigger = publisher.publish_trigger();
+    let ready = Arc::new(AtomicBool::new(false));
+    let task = publisher.spawn_with_initial_publication(Some(ready.clone()));
+    let owner = node("node-0", "node-uid-0");
+    let slices = resource_slice_list(vec![]);
+    let start = Instant::now();
+    for elapsed in [Duration::ZERO, interval] {
+        let request = respond(&mut handle, 200, &owner).await;
+        assert_eq!(request.uri().path(), "/api/v1/nodes/node-0");
+        assert_eq!(start.elapsed(), elapsed);
+        assert!(!ready.load(Ordering::Relaxed));
+        respond(&mut handle, 200, &slices).await;
+    }
+    // Let the second invalid snapshot finish before correcting it.
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), handle.next_request())
+            .await
+            .is_err()
+    );
+    pool.corrected.store(true, Ordering::Relaxed);
+    let changed = Instant::now();
+    trigger.request_reconcile();
+    respond(&mut handle, 200, &owner).await;
+    assert_eq!(changed.elapsed(), Duration::ZERO);
+    respond(&mut handle, 200, &slices).await;
+    let saved = reply_to_write(&mut handle, http::Method::POST).await;
+    assert_eq!(saved.spec.devices.unwrap().len(), 1);
+    respond(&mut handle, 200, &owner).await;
+    assert_eq!(changed.elapsed(), interval);
+    assert!(ready.load(Ordering::Relaxed));
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+}
+
+#[tokio::test(start_paused = true)]
+async fn invalid_write_waits_for_poll_but_transient_cleanup_still_retries() {
+    let (publisher, mut handle) = mock_publisher(one_pool("pool-0", widgets(1)));
+    let interval = Duration::from_secs(45);
+    let base = Duration::from_secs(3);
+    let task = publisher
+        .with_poll_interval(interval)
+        .with_retry_backoff(base, Duration::from_secs(12))
+        .spawn();
+    let owner = node("node-0", "node-uid-0");
+    let stale = owned_slice("old", 1, "removed", 1, vec![device("widget-0")]);
+    let slices = resource_slice_list(vec![stale.clone()]);
+    let invalid = kube::core::Status::failure("invalid device", "Invalid").with_code(422);
+    let conflict = kube::core::Status::failure("busy", "Conflict").with_code(409);
+    // The first error is always Invalid. A later conflict must still drive
+    // backoff, and a cycle with only Invalid must reset it.
+    respond(&mut handle, 200, &owner).await;
+    for (cleanup_conflict, delay) in [
+        (true, base),
+        (true, base * 2),
+        (false, interval),
+        (true, base),
+    ] {
+        let started = Instant::now();
+        respond(&mut handle, 200, &slices).await;
+        let create = respond(&mut handle, 422, &invalid).await;
+        assert_eq!(create.method(), http::Method::POST);
+        let delete = if cleanup_conflict {
+            respond(&mut handle, 409, &conflict).await
+        } else {
+            respond(&mut handle, 200, &stale).await
+        };
+        assert_eq!(delete.method(), http::Method::DELETE);
+        let request = respond(&mut handle, 200, &owner).await;
+        assert_eq!(request.uri().path(), "/api/v1/nodes/node-0");
+        assert_eq!(started.elapsed(), delay);
+    }
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
 }
 
 #[tokio::test]

@@ -216,11 +216,11 @@ impl DraPlugin {
         self.publisher.publish_trigger()
     }
 
-    /// Overrides how long the publisher waits for a trigger after a successful
-    /// ResourceSlice reconciliation before polling again.
+    /// Overrides how long the publisher waits for a trigger before polling
+    /// again after a successful reconciliation or invalid inventory.
     ///
     /// The default is 30 seconds. Values below one millisecond are clamped to
-    /// one millisecond; failures retain the publisher's retry backoff.
+    /// one millisecond. Transient failures use the publisher's retry backoff.
     /// See [`ResourceSlicePublisher::with_poll_interval`].
     #[must_use]
     pub fn with_poll_interval(mut self, poll_interval: Duration) -> Self {
@@ -244,9 +244,9 @@ impl DraPlugin {
         self
     }
 
-    /// Sets the publisher's exponential failure backoff. Defaults to one and
-    /// 30 seconds; the base is at least 1 ms and the maximum at least the base.
-    /// Successful reconciliations still use the independent poll interval.
+    /// Sets exponential backoff for retryable publication failures. Defaults
+    /// to one and 30 seconds. The base is at least 1 ms and the maximum at
+    /// least the base. Invalid inventory alone uses the normal poll interval.
     #[must_use]
     pub fn with_publisher_retry_backoff(mut self, base: Duration, max: Duration) -> Self {
         self.publisher = self.publisher.with_retry_backoff(base, max);

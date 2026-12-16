@@ -241,16 +241,19 @@ container runtimes cache CDI specs and won't reliably reload a reused ID.
   Stable bounded names include an identity hash and explicit chunk index; legacy
   names migrate create-before-delete. Pool ownership is checked before updates,
   and stale deletes carry the listed UID and resourceVersion as preconditions.
-  The serialized poll loop coalesces each snapshot and retries API failures
-  with bounded exponential backoff. `DraPlugin::with_poll_interval(Duration)`
-  configures the interval after successful reconciliations (default 30 seconds,
-  minimum one millisecond); it does not change failure retry backoff.
+  The serialized poll loop uses `DraPlugin::with_poll_interval(Duration)`
+  (default 30 seconds, minimum one millisecond) after success or when every
+  failure is a local validation error or Kubernetes `Invalid` response.
+  Only a successful reconciliation establishes initial readiness.
   `DraPlugin::publish_trigger()` gives backends a cloneable handle that wakes
   the same loop after they update inventory. The loop keeps at most one pending
-  request and retries failed reconciliations on the existing backoff schedule.
+  request. Any retryable failure, including a stale deletion conflict,
+  triggers backoff even if another pool failed validation first. Pending
+  notifications coalesce into that retry. `publish_once()` still returns
+  the first error.
   `with_publisher_retry_backoff` configures failure delays (default base 1 s,
-  maximum 30 s; base minimum 1 ms, maximum at least base). A successful cycle
-  resets failure backoff and returns to the poll interval.
+  maximum 30 s, base minimum 1 ms, maximum at least base). A cycle with no
+  retryable failures resets the delay.
   The opt-in [shared-counter adapter](dra-shared-counters.md) adds coherent
   pool counter sets and device consumption. Counter slices contain at most
   eight sets and never devices; consuming devices use 64-device chunks. Both

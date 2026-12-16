@@ -30,6 +30,31 @@ const MAX_DEVICES_PER_ADVANCED_SLICE: usize = 64;
 const MAX_TAINTS_PER_DEVICE: usize = 16;
 const MAX_BINDING_CONDITIONS_PER_DEVICE: usize = 4;
 
+// Callers of publish_once see the first error, but a retryable failure in
+// any pool (including stale cleanup) must drive the background schedule.
+struct PublicationFailure {
+    first: kube::Error,
+    retry: bool,
+}
+
+impl From<kube::Error> for PublicationFailure {
+    fn from(first: kube::Error) -> Self {
+        let retry = !matches!(&first, kube::Error::Api(status) if status.is_invalid());
+        Self { first, retry }
+    }
+}
+
+impl PublicationFailure {
+    fn record(failure: &mut Option<Self>, error: kube::Error) {
+        let next = Self::from(error);
+        if let Some(previous) = failure {
+            previous.retry |= next.retry;
+        } else {
+            *failure = Some(next);
+        }
+    }
+}
+
 fn slice_names(
     driver_name: &str,
     node_name: &str,
@@ -224,8 +249,9 @@ impl ResourceSlicePublishTrigger {
     /// Requests a reconciliation after the backend has updated its inventory.
     ///
     /// At most one request can be pending. A request received during a
-    /// reconciliation is picked up for the next attempt. Failures still wait
-    /// for retry backoff. This call returns without waiting for publication.
+    /// reconciliation is picked up for the next attempt. After an invalid
+    /// snapshot, a request wakes the publisher immediately. Transient failures
+    /// still require backoff. This call returns without waiting for publication.
     pub fn request_reconcile(&self) {
         let _ = self.0.try_send(());
     }
@@ -285,14 +311,14 @@ impl ResourceSlicePublisher {
         self.publish_trigger.clone()
     }
 
-    /// Overrides the normal interval between successful reconciliations.
+    /// Overrides the poll interval after success or invalid inventory.
     #[must_use]
     pub fn with_poll_interval(mut self, poll_interval: Duration) -> Self {
         self.poll_interval = poll_interval.max(Duration::from_millis(1));
         self
     }
 
-    /// Configures the bounded exponential delay used after failed attempts.
+    /// Configures the bounded exponential delay after retryable failures.
     #[must_use]
     pub fn with_retry_backoff(mut self, base_delay: Duration, max_delay: Duration) -> Self {
         self.retry_base_delay = base_delay.max(Duration::from_millis(1));
@@ -306,6 +332,10 @@ impl ResourceSlicePublisher {
     /// or counters have no desired slices, so their existing slices are deleted.
     /// A failed pool retains its remaining slices while other pools reconcile.
     pub async fn publish_once(&self) -> kube::Result<()> {
+        self.reconcile().await.map_err(|failure| failure.first)
+    }
+
+    async fn reconcile(&self) -> Result<(), PublicationFailure> {
         let owner = self.owner_reference().await?;
         let resource_slices = self.client.resource_slices();
         let lp = api::ListParams::default().fields(&format!(
@@ -327,7 +357,7 @@ impl ResourceSlicePublisher {
 
         let mut failed_pools = BTreeSet::new();
         let mut conflicting_names = BTreeSet::new();
-        let mut first_error = None;
+        let mut failure = None;
         let snapshot = self.resource_pool.snapshot().await;
         self.dropped_fields
             .lock()
@@ -346,7 +376,7 @@ impl ResourceSlicePublisher {
             {
                 tracing::warn!(%pool_name, %error, "failed to reconcile DRA pool");
                 failed_pools.insert(pool_name);
-                first_error.get_or_insert(error);
+                PublicationFailure::record(&mut failure, error);
             }
         }
 
@@ -357,10 +387,10 @@ impl ResourceSlicePublisher {
                 && let Err(error) = delete_stale_slice(&resource_slices, &name, slice).await
             {
                 tracing::warn!(slice = name, %error, "failed to delete stale ResourceSlice");
-                first_error.get_or_insert(error);
+                PublicationFailure::record(&mut failure, error);
             }
         }
-        first_error.map_or(Ok(()), Err)
+        failure.map_or(Ok(()), Err)
     }
 
     async fn owner_reference(&self) -> kube::Result<metav1::OwnerReference> {
@@ -507,8 +537,8 @@ impl ResourceSlicePublisher {
     }
 
     /// Publishes once immediately, then waits for the poll interval or a
-    /// request from [`Self::publish_trigger`] after each successful attempt.
-    /// Failures use a bounded exponential delay and success resets it.
+    /// request from [`Self::publish_trigger`] after success or invalid inventory.
+    /// Any retryable failure uses a bounded exponential delay.
     pub fn spawn(self) -> task::JoinHandle<()> {
         self.spawn_with_initial_publication(None)
     }
@@ -520,29 +550,33 @@ impl ResourceSlicePublisher {
         tokio::spawn(async move {
             let mut failed_attempts = 0_u32;
             loop {
-                match self.publish_once().await {
+                match self.reconcile().await {
                     Ok(()) => {
                         if let Some(published) = initial_publication.take() {
                             published.store(true, Ordering::Relaxed);
                         }
-                        failed_attempts = 0;
-                        tokio::select! {
-                            _ = self.publish_requests.recv() => {}
-                            () = tokio::time::sleep(self.poll_interval) => {}
-                        }
                     }
-                    Err(err) => {
+                    Err(failure) if failure.retry => {
                         failed_attempts = failed_attempts.saturating_add(1);
                         let delay = retry_delay(
                             self.retry_base_delay,
                             self.retry_max_delay,
                             failed_attempts,
                         );
-                        tracing::warn!(%err, ?delay, "failed to reconcile ResourceSlices");
+                        tracing::warn!(first_error = %failure.first, ?delay, "retrying ResourceSlice reconciliation");
                         tokio::time::sleep(delay).await;
                         // The scheduled retry covers any pending request.
                         let _ = self.publish_requests.try_recv();
+                        continue;
                     }
+                    Err(failure) => {
+                        tracing::warn!(err = %failure.first, "invalid ResourceSlices, waiting for inventory change or poll");
+                    }
+                }
+                failed_attempts = 0;
+                tokio::select! {
+                    _ = self.publish_requests.recv() => {}
+                    () = tokio::time::sleep(self.poll_interval) => {}
                 }
             }
         })
