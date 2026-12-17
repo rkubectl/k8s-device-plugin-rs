@@ -1,6 +1,7 @@
 use http_body_util::BodyExt;
 use kube::client;
 use tokio::time::Instant;
+use tracing::Level;
 
 use k8s_device_plugin_dra_core::DeviceTaint;
 use k8s_device_plugin_dra_core::DeviceTaintEffect;
@@ -13,8 +14,28 @@ use k8s_device_plugin_test::kube_mock::resource_slice;
 use k8s_device_plugin_test::kube_mock::respond;
 
 use super::*;
+use crate::tests::CapturedEvents;
 
 mod counters;
+
+fn assert_publications(captured: &CapturedEvents, expected: &[&str]) {
+    let events = captured.events();
+    let summaries = events
+        .iter()
+        .filter(|(_, fields)| fields.contains("message=ResourceSlice publication"))
+        .collect::<Vec<_>>();
+    assert_eq!(summaries.len(), expected.len(), "{summaries:?}");
+    for ((level, fields), expected) in summaries.into_iter().zip(expected) {
+        assert_eq!(*level, Level::DEBUG);
+        let tokens = fields.split_whitespace().collect::<BTreeSet<_>>();
+        for field in ["driver=\"example.com\"", "node=\"node-0\""]
+            .into_iter()
+            .chain(expected.split_whitespace())
+        {
+            assert!(tokens.contains(field), "missing {field} in {fields}");
+        }
+    }
+}
 
 const POOL_SLICES: [&str; 2] = [
     "00000-example.com-node-0-908ab3b00bbdb582",
@@ -200,6 +221,8 @@ async fn dropped_constraints_block_initial_readiness_until_a_successful_retry() 
 
 #[tokio::test(start_paused = true)]
 async fn dropped_fields_on_replace_require_a_successful_dry_run_before_retry() {
+    let captured = CapturedEvents::default();
+    let _guard = captured.install();
     let (publisher, mut handle) = inventory_publisher(vec![constrained_widget()]);
     let owner = node("node-0", "node-uid-0");
     let script = async {
@@ -267,6 +290,14 @@ async fn dropped_fields_on_replace_require_a_successful_dry_run_before_retry() {
     })
     .await
     .unwrap();
+    assert_publications(
+        &captured,
+        &[
+            "created=0 updated=1 deleted=0 failures=1 unchanged=false",
+            "created=0 updated=0 deleted=0 failures=1 unchanged=false",
+            "created=0 updated=1 deleted=1 failures=0 unchanged=false",
+        ],
+    );
 }
 
 async fn request_body_json(request: http::Request<client::Body>) -> json::Value {
@@ -320,6 +351,8 @@ async fn publish_once_creates_slice_when_absent() {
 
 #[tokio::test]
 async fn publish_once_is_a_noop_when_existing_pool_is_complete() {
+    let captured = CapturedEvents::default();
+    let _guard = captured.install();
     let (publisher, mut handle) = mock_publisher(one_pool(
         "pool-0",
         vec![PoolDevice::new("widget-0".parse().unwrap())],
@@ -339,6 +372,41 @@ async fn publish_once_is_a_noop_when_existing_pool_is_complete() {
 
     let (_, result) = tokio::join!(script, publisher.publish_once());
     result.expect("publish_once succeeds");
+    assert_publications(
+        &captured,
+        &["created=0 updated=0 deleted=0 failures=0 unchanged=true"],
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn background_publication_reports_read_failures_and_resets_each_poll() {
+    let captured = CapturedEvents::default();
+    let _guard = captured.install();
+    let (publisher, mut handle) = mock_publisher(StaticPool(BTreeMap::new()));
+    let task = publisher.spawn();
+    let unavailable =
+        kube::core::Status::failure("unavailable", "ServiceUnavailable").with_code(503);
+    let owner = node("node-0", "node-uid-0");
+
+    // Fail the node lookup, then the slice list, then reconcile an empty inventory.
+    respond(&mut handle, 503, &unavailable).await;
+    respond(&mut handle, 200, &owner).await;
+    respond(&mut handle, 503, &unavailable).await;
+    respond(&mut handle, 200, &owner).await;
+    respond(&mut handle, 200, &resource_slice_list(vec![])).await;
+    // The next lookup confirms the previous poll finished.
+    let (_, pending) = handle.next_request().await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    drop(pending);
+    assert_publications(
+        &captured,
+        &[
+            "created=0 updated=0 deleted=0 failures=1 unchanged=false",
+            "created=0 updated=0 deleted=0 failures=1 unchanged=false",
+            "created=0 updated=0 deleted=0 failures=0 unchanged=true",
+        ],
+    );
 }
 
 #[tokio::test]
@@ -433,6 +501,8 @@ async fn publish_once_updates_changed_pool_with_next_generation() {
 
 #[tokio::test]
 async fn publish_once_splits_large_pool_with_one_generation_and_count() {
+    let captured = CapturedEvents::default();
+    let _guard = captured.install();
     let (publisher, mut handle) = mock_publisher(one_pool("pool-0", widgets(129)));
 
     let script = async {
@@ -457,6 +527,10 @@ async fn publish_once_splits_large_pool_with_one_generation_and_count() {
 
     let (_, result) = tokio::join!(script, publisher.publish_once());
     result.expect("publish_once succeeds");
+    assert_publications(
+        &captured,
+        &["created=2 updated=0 deleted=0 failures=0 unchanged=false"],
+    );
 }
 
 #[tokio::test]
@@ -634,6 +708,8 @@ async fn invalid_write_waits_for_poll_but_transient_cleanup_still_retries() {
 
 #[tokio::test]
 async fn failed_pools_keep_their_slices_without_blocking_unrelated_work() {
+    let captured = CapturedEvents::default();
+    let _guard = captured.install();
     let bad_device = PoolDevice::new("duplicate".parse().unwrap());
     let (publisher, mut handle) = mock_publisher(StaticPool(BTreeMap::from([
         ("bad".parse().unwrap(), vec![bad_device.clone(), bad_device]),
@@ -701,11 +777,17 @@ async fn failed_pools_keep_their_slices_without_blocking_unrelated_work() {
             .to_string()
             .contains("duplicate device names")
     );
+    assert_publications(
+        &captured,
+        &["created=2 updated=0 deleted=0 failures=3 unchanged=false"],
+    );
 }
 
 #[tokio::test]
 async fn stale_delete_tolerates_only_not_found_and_preserves_preconditions() {
     for code in [404, 409, 403, 500] {
+        let captured = CapturedEvents::default();
+        let _guard = captured.install();
         let (publisher, mut handle) = mock_publisher(StaticPool(BTreeMap::new()));
         let script = async {
             respond(&mut handle, 200, &node("node-0", "node-uid-0")).await;
@@ -735,8 +817,16 @@ async fn stale_delete_tolerates_only_not_found_and_preserves_preconditions() {
         let (_, result) = tokio::join!(script, publisher.publish_once());
         if code == 404 {
             result.expect("an already deleted stale slice is success");
+            assert_publications(
+                &captured,
+                &["created=0 updated=0 deleted=0 failures=0 unchanged=true"],
+            );
         } else {
             assert!(matches!(result, Err(kube::Error::Api(status)) if status.code == code));
+            assert_publications(
+                &captured,
+                &["created=0 updated=0 deleted=0 failures=1 unchanged=false"],
+            );
         }
     }
 }

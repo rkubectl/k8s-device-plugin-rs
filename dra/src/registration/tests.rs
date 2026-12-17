@@ -1,16 +1,10 @@
 use camino_tempfile::Utf8TempDir;
-use parking_lot::Mutex;
 use tracing::Level;
-use tracing::field::Field;
-use tracing::field::Visit;
-use tracing_subscriber::Layer;
-use tracing_subscriber::layer::Context;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::registry::LookupSpan;
 
 use k8s_device_plugin_test::dra_registration::MockRegistrationClient;
 
 use super::*;
+use crate::tests::CapturedEvents;
 
 fn make_server() -> (DraRegistrationServer, Utf8TempDir) {
     let dir = Utf8TempDir::new().expect("create temp dir for registration socket");
@@ -107,41 +101,10 @@ async fn notify_registration_status_success_does_not_error() {
     handle.abort();
 }
 
-/// Records every tracing event's level and formatted fields, so a test can
-/// assert on what got logged without a real subscriber's output.
-#[derive(Clone, Default)]
-struct CapturedEvents(Arc<Mutex<Vec<(Level, String)>>>);
-
-impl CapturedEvents {
-    fn events(&self) -> Vec<(Level, String)> {
-        self.0.lock().clone()
-    }
-}
-
-struct FieldsVisitor(String);
-
-impl Visit for FieldsVisitor {
-    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        self.0.push_str(&format!(" {}={value:?}", field.name()));
-    }
-}
-
-impl<S> Layer<S> for CapturedEvents
-where
-    S: tracing::Subscriber + for<'a> LookupSpan<'a>,
-{
-    fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
-        let mut visitor = FieldsVisitor(String::new());
-        event.record(&mut visitor);
-        self.0.lock().push((*event.metadata().level(), visitor.0));
-    }
-}
-
 #[tokio::test]
 async fn notify_registration_status_failure_logs_error() {
     let captured = CapturedEvents::default();
-    let subscriber = tracing_subscriber::registry().with(captured.clone());
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let _guard = captured.install();
 
     let (server, _dir) = make_server();
     let socket_path = server.socket_path().to_path_buf();

@@ -396,6 +396,32 @@ observation of the new inventory happen asynchronously. Check current device
 readiness in `ClaimPreparer::prepare` before handing the device to a workload.
 See [preparation-time policy](../docs/dra-device-taints.md#preparation-time-policy).
 
+### Monitor ResourceSlice publication
+
+Set `RUST_LOG=info,k8s_device_plugin_dra::resourceslice=debug` in the
+example driver to see one `ResourceSlice publication` event per completed
+reconciliation. The same tracing target covers direct `publish_once()`
+calls and background polls. Counts span all pools for that driver and
+node and reset on each attempt.
+
+```text
+ResourceSlice publication driver="dra.example.com" node="worker-01" created=2 updated=0 deleted=0 failures=0 unchanged=false
+```
+
+- `created`, `updated` and `deleted` count individual writes accepted by
+  Kubernetes. Dry-run probes and deletes that return 404 contribute zero.
+- `failures` counts failed pools and failed stale deletions. A failed node
+  lookup or slice list counts as one failure. If Kubernetes accepts a
+  write but drops a constraint, the event records both the write and the
+  pool failure.
+- `unchanged=true` means the attempt succeeded without any accepted writes.
+
+Group events by `driver` and `node`. After inventory stabilizes, expect
+`unchanged=true` on subsequent polls. Repeated updates or create/delete
+cycles with stable inventory indicate churn. Compare slice generations
+and owner references, and check the accompanying warnings for failed
+pools or cleanup conflicts.
+
 ### Minimal driver example
 
 [`examples/minimal_driver.rs`](examples/minimal_driver.rs) is the complete,

@@ -30,17 +30,32 @@ const MAX_DEVICES_PER_ADVANCED_SLICE: usize = 64;
 const MAX_TAINTS_PER_DEVICE: usize = 16;
 const MAX_BINDING_CONDITIONS_PER_DEVICE: usize = 4;
 
+/// Per-attempt state shared across pools, including writes made before an error.
+#[derive(Default)]
+struct Reconciliation {
+    failed_pools: BTreeSet<PoolName>,
+    conflicting_names: BTreeSet<String>,
+    created: usize,
+    updated: usize,
+    deleted: usize,
+}
+
 // Callers of publish_once see the first error, but a retryable failure in
 // any pool (including stale cleanup) must drive the background schedule.
 struct PublicationFailure {
     first: kube::Error,
     retry: bool,
+    count: usize,
 }
 
 impl From<kube::Error> for PublicationFailure {
     fn from(first: kube::Error) -> Self {
         let retry = !matches!(&first, kube::Error::Api(status) if status.is_invalid());
-        Self { first, retry }
+        Self {
+            first,
+            retry,
+            count: 1,
+        }
     }
 }
 
@@ -49,6 +64,7 @@ impl PublicationFailure {
         let next = Self::from(error);
         if let Some(previous) = failure {
             previous.retry |= next.retry;
+            previous.count += 1;
         } else {
             *failure = Some(next);
         }
@@ -336,6 +352,23 @@ impl ResourceSlicePublisher {
     }
 
     async fn reconcile(&self) -> Result<(), PublicationFailure> {
+        let mut pass = Reconciliation::default();
+        let result = self.reconcile_slices(&mut pass).await;
+        tracing::debug!(
+            driver = self.driver_name.as_str(),
+            node = self.node_name.as_str(),
+            created = pass.created,
+            updated = pass.updated,
+            deleted = pass.deleted,
+            failures = result.as_ref().err().map_or(0, |failure| failure.count),
+            unchanged =
+                result.is_ok() && pass.created == 0 && pass.updated == 0 && pass.deleted == 0,
+            "ResourceSlice publication"
+        );
+        result
+    }
+
+    async fn reconcile_slices(&self, pass: &mut Reconciliation) -> Result<(), PublicationFailure> {
         let owner = self.owner_reference().await?;
         let resource_slices = self.client.resource_slices();
         let lp = api::ListParams::default().fields(&format!(
@@ -355,8 +388,6 @@ impl ResourceSlicePublisher {
             .filter_map(|slice| slice.metadata().name.clone().map(|name| (name, slice)))
             .collect::<BTreeMap<_, _>>();
 
-        let mut failed_pools = BTreeSet::new();
-        let mut conflicting_names = BTreeSet::new();
         let mut failure = None;
         let snapshot = self.resource_pool.snapshot().await;
         self.dropped_fields
@@ -370,24 +401,30 @@ impl ResourceSlicePublisher {
                     &mut existing,
                     &pool_name,
                     inventory,
-                    &mut conflicting_names,
+                    pass,
                 )
                 .await
             {
                 tracing::warn!(%pool_name, %error, "failed to reconcile DRA pool");
-                failed_pools.insert(pool_name);
+                pass.failed_pools.insert(pool_name);
                 PublicationFailure::record(&mut failure, error);
             }
         }
 
         // Only clean up pools whose desired slices were all published.
         for (name, slice) in existing {
-            if !failed_pools.contains(slice.spec.pool.name.as_str())
-                && !conflicting_names.contains(&name)
-                && let Err(error) = delete_stale_slice(&resource_slices, &name, slice).await
+            if pass.failed_pools.contains(slice.spec.pool.name.as_str())
+                || pass.conflicting_names.contains(&name)
             {
-                tracing::warn!(slice = name, %error, "failed to delete stale ResourceSlice");
-                PublicationFailure::record(&mut failure, error);
+                continue;
+            }
+            match delete_stale_slice(&resource_slices, &name, slice).await {
+                Ok(()) => pass.deleted += 1,
+                Err(kube::Error::Api(status)) if status.code == 404 => {}
+                Err(error) => {
+                    tracing::warn!(slice = name, %error, "failed to delete stale ResourceSlice");
+                    PublicationFailure::record(&mut failure, error);
+                }
             }
         }
         failure.map_or(Ok(()), Err)
@@ -412,7 +449,7 @@ impl ResourceSlicePublisher {
         existing: &mut BTreeMap<String, resourcev1::ResourceSlice>,
         pool_name: &PoolName,
         inventory: PoolInventory,
-        conflicting_names: &mut BTreeSet<String>,
+        pass: &mut Reconciliation,
     ) -> kube::Result<()> {
         let counters = counter_sets_to_wire(inventory.shared_counters, pool_name)?;
         let wire_devices = inventory
@@ -496,7 +533,7 @@ impl ResourceSlicePublisher {
                 .is_some_and(|slice| slice.spec.pool.name != pool_name.as_str())
             {
                 has_conflict = true;
-                conflicting_names.insert(name.clone());
+                pass.conflicting_names.insert(name.clone());
             }
         }
         if has_conflict {
@@ -521,9 +558,13 @@ impl ResourceSlicePublisher {
                     continue;
                 }
                 prepare_replacement(&mut desired, current.metadata);
-                api.replace(&name, &pp, &desired).await?
+                let stored = api.replace(&name, &pp, &desired).await?;
+                pass.updated += 1;
+                stored
             } else {
-                api.create(&pp, &desired).await?
+                let stored = api.create(&pp, &desired).await?;
+                pass.created += 1;
+                stored
             };
             if let Some(dropped) = DroppedFields::detect(name, desired.spec, stored) {
                 let error = dropped.error(pool_name);
@@ -602,11 +643,8 @@ async fn delete_stale_slice(
         uid: Some(uid),
         resource_version: Some(resource_version),
     });
-    match api.delete(name, &params).await {
-        Ok(_) => Ok(()),
-        Err(kube::Error::Api(status)) if status.code == 404 => Ok(()),
-        Err(error) => Err(error),
-    }
+    api.delete(name, &params).await?;
+    Ok(())
 }
 
 fn prepare_replacement(slice: &mut resourcev1::ResourceSlice, mut metadata: metav1::ObjectMeta) {
