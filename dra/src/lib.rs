@@ -41,7 +41,6 @@ use k8s_device_plugin_dra_core::DraDriver;
 use k8s_device_plugin_dra_core::DriverName;
 use k8s_device_plugin_dra_core::InventoryDevice;
 use k8s_device_plugin_dra_core::NodeName;
-#[cfg(test)]
 use k8s_device_plugin_dra_core::PoolDevice;
 use k8s_device_plugin_dra_core::PoolInventory;
 use k8s_device_plugin_dra_core::PoolName;

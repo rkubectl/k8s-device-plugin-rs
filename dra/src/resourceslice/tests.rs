@@ -5,6 +5,7 @@ use tracing::Level;
 
 use k8s_device_plugin_dra_core::DeviceTaint;
 use k8s_device_plugin_dra_core::DeviceTaintEffect;
+use k8s_device_plugin_dra_core::Quantity;
 
 use k8s_device_plugin_test::kube_mock::MockKubeHandle;
 use k8s_device_plugin_test::kube_mock::device;
@@ -48,8 +49,6 @@ const PADDED_SLICES: [&str; 2] = [
 
 #[test]
 fn owned_device_conversion_preserves_typed_attributes_and_capacity() {
-    use k8s_device_plugin_dra_core::Quantity;
-
     let device = PoolDevice::new("widget-0".parse().unwrap())
         .attribute("model", "widget")
         .attribute("count", 7)
@@ -314,7 +313,13 @@ async fn request_body_json(request: http::Request<client::Body>) -> json::Value 
 async fn publish_once_creates_slice_when_absent() {
     let (publisher, mut handle) = mock_publisher(one_pool(
         "pool-0",
-        vec![PoolDevice::new("widget-0".parse().unwrap())],
+        vec![
+            PoolDevice::new("widget-0".parse().unwrap())
+                .attribute("model", "local")
+                .attribute("vendor.example.com/model", "foreign")
+                .capacity("memory", Quantity::from(1))
+                .capacity("example.com.vendor/memory", Quantity::from(2)),
+        ],
     ));
 
     let script = async {
@@ -335,7 +340,18 @@ async fn publish_once_creates_slice_when_absent() {
         assert_eq!(body["spec"]["pool"]["name"], "pool-0");
         assert_eq!(body["spec"]["pool"]["generation"], 1);
         assert_eq!(body["spec"]["pool"]["resourceSliceCount"], 1);
-        assert_eq!(body["spec"]["devices"][0]["name"], "widget-0");
+        let widget = &body["spec"]["devices"][0];
+        assert_eq!(widget["name"], "widget-0");
+        assert_eq!(widget["attributes"]["model"]["string"], "local");
+        assert_eq!(
+            widget["attributes"]["vendor.example.com/model"]["string"],
+            "foreign"
+        );
+        assert_eq!(widget["capacity"]["memory"]["value"], "1");
+        assert_eq!(
+            widget["capacity"]["example.com.vendor/memory"]["value"],
+            "2"
+        );
         let owner = &body["metadata"]["ownerReferences"][0];
         assert_eq!(owner["uid"], "node-uid-0");
         assert_eq!(owner["controller"], true);
@@ -347,6 +363,56 @@ async fn publish_once_creates_slice_when_absent() {
 
     let (_, result) = tokio::join!(script, publisher.publish_once());
     result.expect("publish_once succeeds");
+}
+
+#[tokio::test(start_paused = true)]
+async fn self_qualified_keys_reject_the_entire_pool_before_any_write() {
+    let widget = PoolDevice::new("widget-999".parse().unwrap());
+    let attribute = widget.clone().attribute("example.com/model", "a");
+    let capacity = widget.capacity("example.com/memory", Quantity::from(1));
+    for (invalid, kind, key) in [
+        (attribute.clone(), "attribute", "model"),
+        (attribute.attribute("model", "b"), "attribute", "model"),
+        (capacity.clone(), "capacity", "memory"),
+        (
+            capacity.capacity("memory", Quantity::from(2)),
+            "capacity",
+            "memory",
+        ),
+    ] {
+        // The invalid device would go in the second slice.
+        let mut devices = widgets(MAX_DEVICES_PER_SLICE);
+        devices.push(invalid);
+        let (publisher, mut handle) = mock_publisher(StaticPool(BTreeMap::from([
+            ("bad".parse().unwrap(), devices),
+            ("healthy".parse().unwrap(), widgets(1)),
+        ])));
+        let script = async {
+            respond(&mut handle, 200, &node("node-0", "node-uid-0")).await;
+            let old = owned_slice("bad-old", 1, "bad", 1, vec![device("old")]);
+            respond(&mut handle, 200, &resource_slice_list(vec![old])).await;
+            let created = reply_to_write(&mut handle, http::Method::POST).await;
+            assert_eq!(created.spec.pool.name, "healthy");
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), handle.next_request())
+                    .await
+                    .is_err()
+            );
+        };
+        let (_, result) = tokio::join!(script, publisher.publish_once());
+        let kube::Error::Api(status) = result.unwrap_err() else {
+            panic!("expected a pool validation error");
+        };
+        assert!(status.is_invalid());
+        assert_eq!(status.code, 422);
+        assert_eq!(
+            status.message,
+            format!(
+                "ResourcePool bad device widget-999 has {kind} key \"example.com/{key}\". \
+                 Use \"{key}\" because the driver domain is implicit"
+            )
+        );
+    }
 }
 
 #[tokio::test]

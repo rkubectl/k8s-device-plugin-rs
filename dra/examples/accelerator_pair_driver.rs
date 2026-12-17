@@ -45,11 +45,6 @@ const CDI_SPEC_DIR: &str = "/var/run/cdi";
 const CDI_SPEC_PATH: &str = "/var/run/cdi/accelerator-pairs.json";
 const CDI_KIND: &str = "accelerator.example.com/pair";
 
-const ATTRIBUTE_KIND: &str = "accelerator.example.com/kind";
-const ATTRIBUTE_INTERCONNECT: &str = "accelerator.example.com/interconnect";
-const ATTRIBUTE_MEMBER_0: &str = "accelerator.example.com/member0";
-const ATTRIBUTE_MEMBER_1: &str = "accelerator.example.com/member1";
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct AcceleratorPair {
     name: DeviceName,
@@ -66,10 +61,10 @@ impl AcceleratorPair {
 impl From<&AcceleratorPair> for PoolDevice {
     fn from(pair: &AcceleratorPair) -> Self {
         Self::new(pair.name.clone())
-            .attribute(ATTRIBUTE_KIND, "connected-pair")
-            .attribute(ATTRIBUTE_INTERCONNECT, pair.interconnect)
-            .attribute(ATTRIBUTE_MEMBER_0, pair.members[0])
-            .attribute(ATTRIBUTE_MEMBER_1, pair.members[1])
+            .attribute("kind", "connected-pair")
+            .attribute("interconnect", pair.interconnect)
+            .attribute("member0", pair.members[0])
+            .attribute("member1", pair.members[1])
     }
 }
 
@@ -292,11 +287,19 @@ mod tests {
             ["pair-0-1", "pair-2-3"]
         );
         assert_eq!(
-            devices[0].attributes[ATTRIBUTE_MEMBER_0],
+            devices[0]
+                .attributes
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["interconnect", "kind", "member0", "member1"]
+        );
+        assert_eq!(
+            devices[0].attributes["member0"],
             AttributeValue::String("accelerator-0".to_string())
         );
         assert_eq!(
-            devices[0].attributes[ATTRIBUTE_MEMBER_1],
+            devices[0].attributes["member1"],
             AttributeValue::String("accelerator-1".to_string())
         );
     }

@@ -347,6 +347,8 @@ impl ResourceSlicePublisher {
     /// Pools absent from [`ResourcePool::snapshot`] and pools with no devices
     /// or counters have no desired slices, so their existing slices are deleted.
     /// A failed pool retains its remaining slices while other pools reconcile.
+    /// Attribute and capacity keys must omit this driver's own domain. An
+    /// explicit prefix rejects the pool before any of its slices are written.
     pub async fn publish_once(&self) -> kube::Result<()> {
         self.reconcile().await.map_err(|failure| failure.first)
     }
@@ -442,6 +444,26 @@ impl ResourceSlicePublisher {
         })
     }
 
+    fn validate_device_keys(&self, pool_name: &PoolName, device: &PoolDevice) -> kube::Result<()> {
+        let attributes = device.attributes.keys().map(|key| ("attribute", key));
+        let capacities = device.capacity.keys().map(|key| ("capacity", key));
+        for (kind, key) in attributes.chain(capacities) {
+            if let Some((domain, name)) = key.split_once('/')
+                && domain == self.driver_name.as_str()
+            {
+                return Err(invalid_pool_error(
+                    pool_name,
+                    &format!(
+                        "device {} has {kind} key {key:?}. \
+                         Use {name:?} because the driver domain is implicit",
+                        device.name
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     async fn reconcile_pool(
         &self,
         api: &api::Api<resourcev1::ResourceSlice>,
@@ -455,7 +477,10 @@ impl ResourceSlicePublisher {
         let wire_devices = inventory
             .devices
             .into_iter()
-            .map(|device| inventory_device_to_wire(device, pool_name))
+            .map(|entry| {
+                self.validate_device_keys(pool_name, &entry.device)?;
+                inventory_device_to_wire(entry, pool_name)
+            })
             .collect::<kube::Result<Vec<_>>>()
             .map(canonicalize_devices)?;
         validate_counter_references(&wire_devices, &counters, pool_name)?;

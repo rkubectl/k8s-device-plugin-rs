@@ -241,6 +241,26 @@ from DRA publication or scheduling. Omit unavailable devices from inventory or
 use explicit device taints; allocated-device health uses the independent
 reporter below.
 
+### Migrating attribute and capacity keys for v0.10.0
+
+Kubernetes supplies the driver's domain for unqualified keys in
+`PoolDevice::attributes` and `PoolDevice::capacity`. For a driver named
+`driver.example.com`, publish `model` and `memory` instead of
+`driver.example.com/model` and `driver.example.com/memory`. Keep keys from
+other domains, such as `vendor.example.com/model`, fully qualified.
+
+Before upgrading, check both maps on every device. If both spellings exist,
+choose the intended value and keep only the short key. Publishing both can
+make CEL lookups ambiguous. Keep the domain in CEL expressions such as
+`device.attributes["driver.example.com"].model`.
+
+Following the [upstream controller default](https://github.com/kubernetes/dynamic-resource-allocation/blob/18169cc43abcc8cb7c5e91ffdc3b4fcd5e5adb1d/resourceslice/resourceslicecontroller.go#L348-L355),
+the publisher rejects a key prefixed with its own driver name even if that
+key appears alone. The local `Invalid` error identifies the pool, device,
+offending key and suggested replacement. Existing slices for that pool stay
+intact, and other pools continue to reconcile. After correcting the snapshot,
+request reconciliation or wait for the next poll.
+
 ### Opaque device configuration
 
 In `ClaimPreparer::prepare` or `prepare_with_metadata`, call
