@@ -60,6 +60,10 @@ impl PoolDevice {
 
 /// Enumerates the devices a DRA driver backend currently offers, grouped by
 /// pool name. The DRA analog of [`k8s_device_plugin_core::DeviceDiscovery`].
+///
+/// A pool present in [`Self::snapshot`] with no devices or shared counters
+/// advertises one empty ResourceSlice. Omit the pool key to remove its slices.
+/// The default snapshot preserves all keys returned by [`Self::devices`].
 #[async_trait]
 pub trait ResourcePool: Send + Sync {
     /// Devices this driver currently offers, keyed by pool name.

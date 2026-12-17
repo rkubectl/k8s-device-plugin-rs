@@ -204,6 +204,16 @@ reports whether Kubernetes granted administrative access for that allocation.
 An omitted or false `adminAccess` field yields `false`. See
 [device taints](../docs/dra-device-taints.md#preparation-time-policy).
 
+Starting in v0.10.0, a pool present in `ResourcePool::snapshot()` with no
+devices or shared counters advertises one empty ResourceSlice. The default
+snapshot preserves pool keys even when `devices()` returns an empty vector
+for a pool. **To remove a pool, omit its key** from the returned map.
+A pool with only counters keeps its counter slices.
+
+When a pool empties, the publisher updates the first slice before deleting
+surplus slices. Adding devices again advances the same pool's generation.
+Repeated empty snapshots leave the generation unchanged.
+
 Pool names may contain slash-separated DNS subdomains, up to 253 bytes total.
 ResourceSlice names follow `<index>-<driver>-<node>-<hash>`, for example
 `00000-dra.example.com-worker-01-14008a39d2bec005` when the pool is also

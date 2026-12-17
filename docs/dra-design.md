@@ -237,7 +237,9 @@ container runtimes cache CDI specs and won't reliably reload a reused ID.
   derives the complete desired inventory from `ResourcePool::snapshot()`, and
   reconciles it authoritatively. Pools are split at 128 devices per slice;
   all slices for a changed pool receive one new generation and the same total
-  count. Desired slices are created or updated before stale ones are deleted.
+  count. An explicitly empty pool has one slice with both devices and shared
+  counters omitted. Omitting the pool removes its slices. Desired slices are
+  created or updated before stale ones are deleted.
   Stable bounded names include an identity hash and explicit chunk index; legacy
   names migrate create-before-delete. Pool ownership is checked before updates,
   and stale deletes carry the listed UID and resourceVersion as preconditions.

@@ -565,6 +565,105 @@ async fn publish_once_updates_changed_pool_with_next_generation() {
     result.expect("publish_once succeeds");
 }
 
+async fn reply_to_delete(handle: &mut MockKubeHandle, name: &str, version: &str) {
+    let delete = tokio::time::timeout(
+        Duration::from_secs(2),
+        respond(handle, 200, &metav1::Status::default()),
+    )
+    .await
+    .expect("stale slice deletion before timeout");
+    assert_eq!(delete.method(), http::Method::DELETE);
+    assert!(delete.uri().path().ends_with(name));
+    assert_eq!(
+        request_body_json(delete).await["preconditions"],
+        json::json!({"uid": format!("uid-{name}"), "resourceVersion": version})
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn managed_empty_pool_is_created_once_and_removed_only_when_omitted() {
+    let (publisher, mut handle) = mock_publisher(one_pool("pool-0", vec![]));
+    let script = async {
+        let owner = node("node-0", "node-uid-0");
+        respond(&mut handle, 200, &owner).await;
+        respond(&mut handle, 200, &resource_slice_list(vec![])).await;
+        let mut empty = reply_to_write(&mut handle, http::Method::POST).await;
+        assert_eq!(empty.name_any(), POOL_SLICES[0]);
+        assert_eq!(empty.spec.pool.name, "pool-0");
+        assert_eq!(empty.spec.pool.generation, 1);
+        assert_eq!(empty.spec.pool.resource_slice_count, 1);
+        assert!(empty.spec.devices.is_none());
+        assert!(empty.spec.shared_counters.is_none());
+
+        // An API response with explicit empty arrays is equivalent to omitted fields.
+        empty.spec.devices = Some(vec![]);
+        empty.spec.shared_counters = Some(vec![]);
+        respond(&mut handle, 200, &owner).await;
+        respond(&mut handle, 200, &resource_slice_list(vec![empty.clone()])).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), handle.next_request())
+                .await
+                .is_err()
+        );
+        empty
+    };
+    let publish = async {
+        publisher.publish_once().await.unwrap();
+        publisher.publish_once().await.unwrap();
+    };
+    let (empty, ()) = tokio::join!(script, publish);
+
+    let (publisher, mut handle) = mock_publisher(StaticPool(BTreeMap::new()));
+    let script = async {
+        respond(&mut handle, 200, &node("node-0", "node-uid-0")).await;
+        respond(&mut handle, 200, &resource_slice_list(vec![empty])).await;
+        reply_to_delete(&mut handle, POOL_SLICES[0], "8").await;
+    };
+    let (_, result) = tokio::join!(script, publisher.publish_once());
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn split_pool_becomes_empty_then_repopulates_with_coherent_generations() {
+    let (publisher, mut handle) = mock_publisher(one_pool("pool-0", vec![]));
+    let script = async {
+        let existing = vec![
+            owned_slice(POOL_SLICES[0], 4, "pool-0", 2, vec![device("a")]),
+            owned_slice(POOL_SLICES[1], 4, "pool-0", 2, vec![device("b")]),
+        ];
+        respond(&mut handle, 200, &node("node-0", "node-uid-0")).await;
+        respond(&mut handle, 200, &resource_slice_list(existing)).await;
+        let empty = reply_to_write(&mut handle, http::Method::PUT).await;
+        assert_eq!(empty.name_any(), POOL_SLICES[0]);
+        assert_eq!(empty.spec.pool.generation, 5);
+        assert_eq!(empty.spec.pool.resource_slice_count, 1);
+        assert!(empty.spec.devices.is_none());
+        assert!(empty.spec.shared_counters.is_none());
+        reply_to_delete(&mut handle, POOL_SLICES[1], "7").await;
+        empty
+    };
+    let (empty, result) = tokio::join!(script, publisher.publish_once());
+    result.unwrap();
+
+    let (publisher, mut handle) = mock_publisher(one_pool("pool-0", widgets(129)));
+    let script = async {
+        respond(&mut handle, 200, &node("node-0", "node-uid-0")).await;
+        respond(&mut handle, 200, &resource_slice_list(vec![empty])).await;
+        for (name, method, count) in [
+            (POOL_SLICES[0], http::Method::PUT, 128),
+            (POOL_SLICES[1], http::Method::POST, 1),
+        ] {
+            let slice = reply_to_write(&mut handle, method).await;
+            assert_eq!(slice.name_any(), name);
+            assert_eq!(slice.spec.pool.generation, 6);
+            assert_eq!(slice.spec.pool.resource_slice_count, 2);
+            assert_eq!(slice.spec.devices.unwrap().len(), count);
+        }
+    };
+    let (_, result) = tokio::join!(script, publisher.publish_once());
+    result.unwrap();
+}
+
 #[tokio::test]
 async fn publish_once_splits_large_pool_with_one_generation_and_count() {
     let captured = CapturedEvents::default();
@@ -1633,7 +1732,7 @@ async fn refuse_cross_pool_name_collision_before_replacing_a_slice() {
 #[tokio::test]
 async fn refuse_invalid_pool_and_unidentified_stale_slices_without_mutation() {
     assert!("pool//invalid".parse::<PoolName>().is_err());
-    let (publisher, mut handle) = mock_publisher(one_pool("empty", vec![]));
+    let (publisher, mut handle) = mock_publisher(StaticPool(BTreeMap::new()));
     let script = async {
         respond(&mut handle, 200, &node("node-0", "node-uid-0")).await;
         let mut stale = owned_slice("stale", 1, "removed", 1, vec![]);

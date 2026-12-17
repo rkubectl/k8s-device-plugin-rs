@@ -78,8 +78,10 @@ Every slice has the same pool generation and total `resourceSliceCount`,
 including counter slices. A counter or consumption change advances the
 generation once. Reordering devices, counter sets, or consumption entries
 does not trigger a write. All desired slices are reconciled before stale
-slices are removed with UID/resourceVersion preconditions. An empty pool is
-removed; a pool containing only counter sets remains published.
+slices are removed with UID/resourceVersion preconditions. A pool containing
+only counter sets retains just its counter slices. Starting in v0.10.0, a
+pool with neither devices nor counter sets retains one empty slice. Omit
+the pool from the snapshot to remove all its slices.
 
 Use two `DeviceClass` selectors to expose card and pair views, for example:
 

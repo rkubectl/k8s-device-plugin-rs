@@ -344,8 +344,8 @@ impl ResourceSlicePublisher {
 
     /// Reconciles the complete snapshot once.
     ///
-    /// Pools absent from [`ResourcePool::snapshot`] and pools with no devices
-    /// or counters have no desired slices, so their existing slices are deleted.
+    /// A pool with no devices or counters keeps one empty slice. Omitting the
+    /// pool from [`ResourcePool::snapshot`] removes all of its slices.
     /// A failed pool retains its remaining slices while other pools reconcile.
     /// Attribute and capacity keys must omit this driver's own domain. An
     /// explicit prefix rejects the pool before any of its slices are written.
@@ -521,8 +521,8 @@ impl ResourceSlicePublisher {
             ));
         }
         if chunks.is_empty() {
-            self.dropped_fields.lock().remove(pool_name);
-            return Ok(());
+            // The snapshot still declares this pool even when it has no inventory.
+            chunks.push((None, None));
         }
         let slice_count = i64::try_from(chunks.len())
             .map_err(|_| invalid_pool_error(pool_name, "requires too many ResourceSlices"))?;

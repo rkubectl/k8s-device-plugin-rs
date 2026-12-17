@@ -67,6 +67,10 @@ struct StaticDraDriver {
 #[tonic::async_trait]
 impl ResourcePool for StaticDraDriver {
     async fn devices(&self) -> BTreeMap<PoolName, Vec<PoolDevice>> {
+        // Timing tests need an omitted pool so successful polls have no writes.
+        if self.devices.is_empty() {
+            return BTreeMap::new();
+        }
         BTreeMap::from([(self.pool.clone(), self.devices.clone())])
     }
 }
