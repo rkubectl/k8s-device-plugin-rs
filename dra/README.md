@@ -312,6 +312,13 @@ required. Use [binding conditions](../docs/dra-binding-conditions.md) only
 for provisioning that can finish before Pod binding. Waiting for the node
 preparer there would deadlock.
 
+The [shared fabric example](examples/shared_fabric/README.md) pairs a
+controller with a node service that only needs claim reads. Two Pods on
+different workers reference one named claim. The controller reports the
+simulated fabric ID before binding and each node exposes that ID through
+read-only CDI metadata. The example includes an isolated deployment,
+restart and reassignment tests, and a guarded withdrawal command.
+
 ### Migrating attribute and capacity keys for v0.10.0
 
 Kubernetes supplies the driver's domain for unqualified keys in

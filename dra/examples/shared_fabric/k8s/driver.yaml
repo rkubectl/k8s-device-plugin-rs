@@ -1,0 +1,88 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: controller
+  namespace: fabric-system
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: fabric-controller}
+  template:
+    metadata:
+      labels: {app: fabric-controller}
+    spec:
+      serviceAccountName: controller
+      containers:
+        - name: controller
+          image: shared-fabric:local
+          imagePullPolicy: Never
+          args: [controller]
+          securityContext:
+            runAsUser: 65532
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node
+  namespace: fabric-system
+spec:
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+  selector:
+    matchLabels: {app: fabric-node}
+  template:
+    metadata:
+      labels: {app: fabric-node}
+    spec:
+      serviceAccountName: node
+      nodeSelector:
+        fabric.example.com/island: a
+      containers:
+        - name: node
+          image: shared-fabric:local
+          imagePullPolicy: Never
+          args: [node]
+          env:
+            - name: DRIVER_NAME
+              value: fabric.example.com
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          readinessProbe:
+            exec:
+              command: [/usr/local/bin/k8s-device-plugin-dra-liveness]
+            timeoutSeconds: 6
+          volumeMounts:
+            - name: registry
+              mountPath: /var/lib/kubelet/plugins_registry
+            - name: driver
+              mountPath: /var/lib/kubelet/plugins/fabric.example.com
+            - name: cdi
+              mountPath: /var/run/cdi
+      volumes:
+        - name: registry
+          hostPath:
+            path: /var/lib/kubelet/plugins_registry
+            type: Directory
+        - name: driver
+          hostPath:
+            path: /var/lib/kubelet/plugins/fabric.example.com
+            type: DirectoryOrCreate
+        - name: cdi
+          hostPath:
+            path: /var/run/cdi
+            type: DirectoryOrCreate

@@ -429,6 +429,13 @@ the publisher withdrew its slice. Fixture and profile removal left the
 original inventories and host configuration unchanged.
 See [recorded assertions and events](validation/9rsd-2026-12-18.json).
 
+The [shared fabric example](../dra/examples/shared_fabric/README.md)
+extends this scenario with a controller and a node service. It uses the
+claim UID as a simulated fabric ID and stores readiness in device status.
+The API server removes status on deallocation. Each worker removes only
+its own UID-scoped metadata. Offline service tests cover restart and late
+unprepare after reassignment. The live run above used the publisher alone.
+
 ### Node-local widget validation
 
 The Phase 1 fixture was validated on single-node Kubernetes **v1.36.1** and

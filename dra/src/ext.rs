@@ -6,6 +6,17 @@ use super::*;
 pub trait KubeClientExt {
     fn nodes(&self) -> api::Api<corev1::Node>;
     fn resource_claims(&self, claim: &ClaimRef) -> api::Api<resourcev1::ResourceClaim>;
+    /// Lists or watches claims before a controller knows their names or UIDs.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "centralized KubeClientExt factory"
+    )]
+    fn resource_claims_in(&self, namespace: &str) -> api::Api<resourcev1::ResourceClaim>
+    where
+        Self: Clone + Into<kube::Client>,
+    {
+        api::Api::namespaced(self.clone().into(), namespace)
+    }
     fn resource_slices(&self) -> api::Api<resourcev1::ResourceSlice>;
     fn resource_pool_status_requests(
         &self,
@@ -22,7 +33,7 @@ impl KubeClientExt for kube::Client {
     }
 
     fn resource_claims(&self, claim: &ClaimRef) -> api::Api<resourcev1::ResourceClaim> {
-        api::Api::namespaced(self.clone(), &claim.namespace)
+        self.resource_claims_in(&claim.namespace)
     }
 
     fn resource_slices(&self) -> api::Api<resourcev1::ResourceSlice> {

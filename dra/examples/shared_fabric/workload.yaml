@@ -1,0 +1,58 @@
+apiVersion: resource.k8s.io/v1
+kind: DeviceClass
+metadata:
+  name: fabric.example.com
+spec:
+  selectors:
+    - cel:
+        expression: 'device.driver == "fabric.example.com"'
+---
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaim
+metadata:
+  name: shared
+  namespace: fabric-example
+spec:
+  devices:
+    requests:
+      - name: fabric
+        exactly:
+          deviceClassName: fabric.example.com
+          count: 1
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: participants
+  namespace: fabric-example
+spec:
+  replicas: 2
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: fabric-participant}
+  template:
+    metadata:
+      labels: {app: fabric-participant}
+    spec:
+      automountServiceAccountToken: false
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels: {app: fabric-participant}
+              topologyKey: kubernetes.io/hostname
+      resourceClaims:
+        - name: fabric
+          resourceClaimName: shared
+      containers:
+        - name: participant
+          image: busybox:1.37
+          command: [sh, -ec]
+          args:
+            - |
+              cat /var/run/kubernetes.io/dra-device-attributes/resourceclaims/shared/fabric/fabric.example.com-metadata.json
+              exec sleep 86400
+          resources:
+            claims:
+              - name: fabric
