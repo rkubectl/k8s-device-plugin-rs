@@ -77,6 +77,7 @@ jobs:
       - run: python3 dra/hack/test-validate-k8s-versions.py
       - run: python3 dra/hack/test-configure-advanced-profile.py
       - run: python3 dra/hack/test-validate-multi-node.py
+      - run: python3 dra/hack/test-validate-shared-fabric.py
 
   consumer-schemas:
     name: Consumer-selected Kubernetes schemas

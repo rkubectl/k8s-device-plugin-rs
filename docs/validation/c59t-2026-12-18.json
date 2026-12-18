@@ -1,0 +1,84 @@
+{
+  "task": "k8s-device-plugin-rs-c59t",
+  "date": "2026-12-18",
+  "runner": "dra/hack/validate-shared-fabric.py",
+  "scope": "Simulated shared DRA identity, scheduler binding and CDI lifecycle on two workers. No physical fabric, data traffic or isolation tests.",
+  "environment": {
+    "helper": "1.8.0-k8s-versioned (7b8465d)",
+    "architecture": "arm64",
+    "rosetta": false,
+    "sharedImageStore": false,
+    "kubectl": "v1.38.0",
+    "clientSkew": "Two minor versions ahead of v1.36.4, outside supported kubectl skew."
+  },
+  "build": {
+    "driverSource": "849063224c6a9817e8216e17be49bade1b242c7a",
+    "schema": "1.36",
+    "rustc": "1.98.1",
+    "target": "aarch64-unknown-linux-gnu",
+    "profile": "dev, stripped, offline, locked",
+    "manifest": "sha256:f491a6541b7011fdaf0bb0f554add2398f86a23520a93e89d82a7847467cc0f9",
+    "dockerfileTested": false
+  },
+  "runs": [
+    {
+      "profile": "dra-fab-afb006980e",
+      "version": "v1.36.4",
+      "image": "sha256:631e60c95e6b62be21eca176e05d94af036ab89bce2f85d9d8a231aaa6bc053c",
+      "slice": "bd76ec46-5215-456b-b576-e1ebe75e23f0",
+      "shared": "f569e4da-af2e-4eee-8835-17d3ff81fb22",
+      "participants": {
+        "dra-fab-afb006980e-worker-2": "c9b4dc98-2d61-4874-b568-ab56ba1e0188",
+        "dra-fab-afb006980e-worker-1": "c02940e4-ce6d-4bbc-a398-7f804e8ee520"
+      },
+      "survivor": {
+        "dra-fab-afb006980e-worker-1": "c02940e4-ce6d-4bbc-a398-7f804e8ee520"
+      },
+      "waiting": "e3b2700f-3a1c-4b25-9644-e5ce8e6c9bda",
+      "replacement": {
+        "dra-fab-afb006980e-worker-2": "da91c893-75cb-4698-8764-571d2b1f5460"
+      },
+      "remainingSlices": 0,
+      "nodeImage": "docker.io/kindest/node@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed",
+      "schedulerRejection": "0/3 nodes are available: 1 node(s) had untolerated taint(s), 2 cannot allocate all claims. still not schedulable, preemption: 0/3 nodes are available: 3 Preemption is not helpful for scheduling."
+    },
+    {
+      "profile": "dra-fab-024c0c1bf2",
+      "version": "v1.37.0",
+      "image": "sha256:631e60c95e6b62be21eca176e05d94af036ab89bce2f85d9d8a231aaa6bc053c",
+      "slice": "8085ef31-5588-4ab1-a3ab-a84a5b4bf75f",
+      "shared": "dc71c1c1-d3c7-47cc-a45c-6b59e0ee6858",
+      "participants": {
+        "dra-fab-024c0c1bf2-worker-1": "d3b9d2b9-7560-427c-b49d-1d2bf3c13a6b",
+        "dra-fab-024c0c1bf2-worker-2": "81b54e09-71c8-4c9f-b327-8ac91fb9b817"
+      },
+      "survivor": {
+        "dra-fab-024c0c1bf2-worker-2": "81b54e09-71c8-4c9f-b327-8ac91fb9b817"
+      },
+      "waiting": "2448b58d-1c6f-479d-a3ab-6d38eccfe00f",
+      "replacement": {
+        "dra-fab-024c0c1bf2-worker-2": "93dbe0b0-d6c5-45b1-ae14-b80b02a0c0a8"
+      },
+      "remainingSlices": 0,
+      "nodeImage": "docker.io/kindest/node@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5",
+      "schedulerRejection": "0/3 nodes are available: 1 node(s) had untolerated taint(s), 2 cannot allocate all claims. preemption: 0/3 nodes are available: 3 Preemption is not helpful for scheduling."
+    }
+  ],
+  "verifiedForBoth": [
+    "BindingConditionsPending before scheduling",
+    "Same mounted claim UID on different workers",
+    "Driver restarts preserved participants, claim, slice, CDI and journal hashes",
+    "Occupied withdrawal refused",
+    "Only surviving worker attached after scale-down",
+    "Waiting Pod acquired the slot while original claim existed without allocation or device status",
+    "Late deletion preserved replacement",
+    "Both workers detached before guarded withdrawal"
+  ],
+  "cleanup": {
+    "temporaryProfilesAndKubeconfigsRemoved": true,
+    "unchangedSavedProfiles": 14,
+    "unchangedSavedNodes": 8,
+    "builder": "remained stopped",
+    "unchangedContextConfigImagesPropertiesAndBundledPlugin": true
+  }
+}

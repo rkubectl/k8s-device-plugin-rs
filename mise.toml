@@ -45,7 +45,7 @@ run = "python3 dra/hack/test-configure-advanced-profile.py"
 
 [tasks.dra-test-multi-node]
 description = "Test isolated multi-node DRA lifecycle orchestration without VMs"
-run = "python3 dra/hack/test-validate-multi-node.py"
+run = ["python3 dra/hack/test-validate-multi-node.py", "python3 dra/hack/test-validate-shared-fabric.py"]
 
 [tasks.dra-validate-k8s]
 description = "Serially validate the DRA fixture on local Kubernetes v1.36.4 and v1.37.0"

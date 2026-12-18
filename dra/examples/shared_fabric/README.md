@@ -47,16 +47,49 @@ unprepare handlers and independent temporary CDI stores with a mock API.
 They cover conflicts, restart, stale detach, invalid readiness and refusal
 to withdraw with outstanding claims.
 
+## Repeatable two-worker test
+
+Run [validate-shared-fabric.py](../../hack/validate-shared-fabric.py) on
+native arm64 macOS with Python 3, a compatible `kubectl`, Apple Container
+1.8.0 and the native `cluster-versioned` helper. The test needs an idle
+runtime, 7 GiB for three VMs, and registry access for the node image and
+`busybox:1.37`. Provide a trusted linux/arm64 OCI archive tagged
+`docker.io/library/shared-fabric:local`. For example, export an existing
+image from the workspace root and run the test.
+
+```sh
+mkdir -p target
+container image save --platform linux/arm64 -o target/fabric.tar docker.io/library/shared-fabric:local
+python3 dra/hack/validate-shared-fabric.py --kubernetes-version v1.36.4 target/fabric.tar
+```
+
+Use `--kubernetes-version v1.37.0` for the other supported server.
+The runner creates a random profile with a private kubeconfig, verifies
+native workers with Rosetta disabled and imports the archive directly into
+each worker. It checks binding while the controller is stopped, mounted
+IDs, restart stability, contention, independent detach, slot reuse, late
+claim deletion and guarded withdrawal. It writes progress to stderr and
+a JSON summary to stdout after profile removal.
+
+After a test failure the runner also deletes its verified profile. If
+creation fails or profile ownership becomes uncertain, inspect the printed
+profile name with `container cluster ls` and `container cluster-versioned list`
+before any manual cleanup. The VM-free guard tests run in CI and locally
+with `python3 dra/hack/test-validate-shared-fabric.py`.
+
 ## Live validation
 
-On Kubernetes v1.37.0 arm64, two Pods on different workers reached Ready
-and read the same fabric ID. Both kept their attachments across controller
-and node plugin restarts. A waiting claim acquired the slot with its own
-ID after the last original consumer exited. See the
-[test sequence and limits](../../../docs/dra-design.md#shared-fabric-attachment-on-kubernetes-1370)
-and [recorded results](../../../docs/validation/5gmb-2026-12-18.json).
-The run used a native GNU build. The Dockerfile below uses musl and was
-outside this run.
+The [automated runs on Kubernetes v1.36.4 and v1.37.0](../../../docs/validation/c59t-2026-12-18.json)
+used the same arm64 GNU image built with the 1.36 schema. The v1.38.0
+`kubectl` client exceeded the supported one-minor skew for v1.36.4.
+The musl Dockerfile below was outside these runs.
+
+On both versions, two Pods on different workers read the same fabric ID
+and kept their attachments across controller and node plugin restarts.
+The waiting Pod acquired the slot with a new ID after the last original
+consumer exited, while the old claim still existed. See the
+[original v1.37.0 test sequence](../../../docs/dra-design.md#shared-fabric-attachment-on-kubernetes-1370)
+and [its results](../../../docs/validation/5gmb-2026-12-18.json).
 
 ## Disposable cluster walkthrough
 
