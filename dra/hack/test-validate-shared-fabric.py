@@ -2,6 +2,7 @@
 """VM-free guard and lifecycle checks for the shared fabric acceptance test."""
 
 import importlib.util
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -93,7 +94,7 @@ class FabricTest(unittest.TestCase):
     def test_slot_and_id_must_match_ready_claim(self):
         device = {
             **fabric.SLOT,
-            "data": {"fabricID": "new"},
+            "data": {"fabricID": "new", "allocationEpoch": "backend:2"},
             "conditions": [
                 {"type": "fabric.example.com/Ready", "status": "True"},
                 {"type": "fabric.example.com/Failed", "status": "False"},
@@ -101,17 +102,30 @@ class FabricTest(unittest.TestCase):
         }
         result = {**fabric.SLOT, **fabric.CONDITIONS, "request": "fabric"}
         claim = {
-            "metadata": {"uid": "new"},
+            "metadata": {"name": "shared", "uid": "new"},
             "status": {"allocation": {"devices": {"results": [result]}}, "devices": [device]},
         }
-        fabric.validate_claim(claim)
+        owner = {"name": "shared", "namespace": fabric.WORK, "uid": "new"}
+        slot = {**fabric.SLOT, "version": 1, "counter": 2, "state": {"Active": owner}}
+        backend = {"metadata": {"uid": "backend"}, "data": {"slot.json": json.dumps(slot)}}
+        fabric.validate_claim(claim, backend)
+        for change in (
+            {"counter": 1},
+            {"state": "Idle"},
+            {"state": {"Active": {**owner, "uid": "old"}}},
+        ):
+            with (
+                patch.dict(backend["data"], {"slot.json": json.dumps({**slot, **change})}),
+                self.assertRaises(RuntimeError),
+            ):
+                fabric.validate_claim(claim, backend)
         for change in ({"data": {"fabricID": "old"}}, {"device": "slot-1"}, {"conditions": []}):
             with (
                 self.subTest(change=change),
                 patch.dict(device, change),
                 self.assertRaises(RuntimeError),
             ):
-                fabric.validate_claim(claim)
+                fabric.validate_claim(claim, backend)
 
     def test_rejects_partial_or_stale_worker_files(self):
         files = [

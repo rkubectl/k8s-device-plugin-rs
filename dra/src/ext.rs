@@ -6,6 +6,19 @@ use super::*;
 pub trait KubeClientExt {
     fn nodes(&self) -> api::Api<corev1::Node>;
 
+    /// Selects ConfigMaps in one namespace, for example
+    /// `client.config_maps("fabric-system").get("fabric-slot").await`.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Centralized namespaced API factory"
+    )]
+    fn config_maps(&self, namespace: &str) -> api::Api<corev1::ConfigMap>
+    where
+        Self: Clone + Into<kube::Client>,
+    {
+        api::Api::namespaced(self.clone().into(), namespace)
+    }
+
     /// Selects one namespace with a `&ClaimRef`, `&str` or `Some(namespace)`.
     /// Pass `None` to list or watch claims across all namespaces.
     fn resource_claims<'a>(
@@ -148,6 +161,15 @@ mod tests {
     use k8s_device_plugin_test::kube_mock::mock_kube_client;
 
     use super::*;
+
+    #[tokio::test]
+    async fn config_maps_require_a_namespace() {
+        let (client, _handle) = mock_kube_client();
+        assert_eq!(
+            client.config_maps("fabric-system").resource_url(),
+            "/api/v1/namespaces/fabric-system/configmaps"
+        );
+    }
 
     #[tokio::test]
     async fn resource_claims_selects_namespace_or_all_namespaces() {

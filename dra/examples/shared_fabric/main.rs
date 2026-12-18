@@ -10,23 +10,26 @@ use async_trait::async_trait;
 use k8s_openapi::api::core::v1 as corev1;
 use k8s_openapi::api::resource::v1 as resourcev1;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1 as metav1;
+use k8s_openapi::apimachinery::pkg::runtime;
 use kube::ResourceExt as _;
+use kube::api;
 use serde_json as json;
 
-use k8s_device_plugin_dra::ClaimDeviceStatus;
-use k8s_device_plugin_dra::ClaimDeviceStatusPublisher;
 use k8s_device_plugin_dra::ClusterAccess;
 use k8s_device_plugin_dra::KubeClientExt as _;
 use k8s_device_plugin_dra::ResourceClaimExt as _;
 use k8s_device_plugin_dra::ResourceSlicePublisher;
 use k8s_device_plugin_dra::TimeExt as _;
-use k8s_device_plugin_dra_core::ClaimRef;
 use k8s_device_plugin_dra_core::DeviceBinding;
 use k8s_device_plugin_dra_core::InventoryDevice;
 use k8s_device_plugin_dra_core::PoolDevice;
 use k8s_device_plugin_dra_core::PoolName;
 use k8s_device_plugin_dra_core::ResourcePool;
 
+use backend::Backend;
+use backend::State;
+
+mod backend;
 mod node;
 
 const DRIVER: &str = "fabric.example.com";
@@ -103,7 +106,6 @@ fn allocated(claim: &resourcev1::ResourceClaim) -> bool {
         return false;
     };
     claim.metadata.namespace.as_deref() == Some(NAMESPACE)
-        && claim.metadata.deletion_timestamp.is_none()
         && device.driver == DRIVER
         && device.pool == POOL
         && device.device == SLOT
@@ -114,34 +116,181 @@ fn allocated(claim: &resourcev1::ResourceClaim) -> bool {
         && matches!(device.binding_failure_conditions.as_deref(), Some([condition]) if condition == FAILED)
 }
 
-fn slot_status(claim: &resourcev1::ResourceClaim) -> Option<&resourcev1::AllocatedDeviceStatus> {
-    claim.device_statuses()?.iter().find(|status| {
-        status.driver == DRIVER
-            && status.pool == POOL
-            && status.device == SLOT
-            && status.share_id.is_none()
-    })
+// An allocation is evidence of occupancy even if it cannot be prepared.
+// Never turn an unsupported or terminating allocation into a free slot.
+fn holder(items: &[resourcev1::ResourceClaim]) -> io::Result<Option<&resourcev1::ResourceClaim>> {
+    let mut owner = None;
+    for claim in items {
+        let Some(results) = claim.allocation_results() else {
+            if claim.allocation().is_some() {
+                return Err(io::Error::other("incomplete device allocation"));
+            }
+            continue;
+        };
+        if results.is_empty()
+            || results
+                .iter()
+                .any(|r| r.driver.is_empty() || r.pool.is_empty() || r.device.is_empty())
+        {
+            return Err(io::Error::other("malformed device allocation"));
+        }
+        if !results
+            .iter()
+            .any(|r| r.driver == DRIVER && r.pool == POOL && r.device == SLOT)
+        {
+            continue;
+        }
+        if !allocated(claim)
+            || claim.metadata.name.as_deref().is_none_or(str::is_empty)
+            || claim.metadata.uid.as_deref().is_none_or(str::is_empty)
+            || claim
+                .metadata
+                .resource_version
+                .as_deref()
+                .is_none_or(str::is_empty)
+        {
+            return Err(io::Error::other("invalid fabric allocation"));
+        }
+        if owner.replace(claim).is_some() {
+            return Err(io::Error::other("conflicting exclusive fabric allocations"));
+        }
+    }
+    Ok(owner)
 }
 
-fn ready(claim: &resourcev1::ResourceClaim, uid: &str) -> bool {
-    let Some(status) = slot_status(claim) else {
-        return false;
+fn is_slot(status: &resourcev1::AllocatedDeviceStatus) -> bool {
+    status.driver == DRIVER && status.pool == POOL && status.device == SLOT
+}
+
+fn instance(uid: &str, epoch: &str) -> json::Value {
+    json::json!({ "fabricID": uid, "allocationEpoch": epoch })
+}
+
+#[derive(PartialEq)]
+enum Marker {
+    Absent,
+    Pending,
+    Ready,
+}
+
+fn marker(claim: &resourcev1::ResourceClaim, backend: &Backend) -> io::Result<Marker> {
+    let mut entries = claim
+        .device_statuses()
+        .unwrap_or_default()
+        .iter()
+        .filter(|d| is_slot(d));
+    let Some(entry) = entries.next() else {
+        return Ok(Marker::Absent);
     };
-    let conditions = status.conditions.as_deref().unwrap_or_default();
-    status
+    let invalid = || io::Error::other("inconsistent fabric status");
+    if entries.next().is_some() || entry.share_id.is_some() {
+        return Err(invalid());
+    }
+    let conditions = entry.conditions.as_deref().unwrap_or_default();
+    if entry.data.is_none()
+        && !conditions
+            .iter()
+            .any(|c| matches!(c.type_.as_str(), READY | FAILED))
+    {
+        return Ok(Marker::Absent);
+    }
+    let uid = claim.metadata.uid.as_deref().ok_or_else(invalid)?;
+    if entry
         .data
         .as_ref()
-        .is_some_and(|data| data.0 == instance(uid))
-        && conditions
-            .iter()
-            .any(|c| c.type_ == READY && c.status == "True")
-        && conditions
-            .iter()
-            .any(|c| c.type_ == FAILED && c.status == "False")
+        .is_none_or(|d| d.0 != instance(uid, backend.epoch()))
+    {
+        return Err(invalid());
+    }
+    let flag = |name| {
+        let mut matches = conditions.iter().filter(|c| c.type_ == name);
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first.status.as_str())
+    };
+    match (flag(READY), flag(FAILED)) {
+        (Some("False"), Some("False")) => Ok(Marker::Pending),
+        (Some("True"), Some("False")) => Ok(Marker::Ready),
+        _ => Err(invalid()),
+    }
 }
 
-fn instance(uid: &str) -> json::Value {
-    json::json!({ "fabricID": uid })
+// Bind this single attempt to the revision that informed our decision.
+// A conflict must restart reconciliation, even if the UID and slot match.
+async fn report(
+    client: &kube::Client,
+    claim: &resourcev1::ResourceClaim,
+    backend: &Backend,
+    ready: bool,
+) -> io::Result<()> {
+    let mut devices = claim.device_statuses().unwrap_or_default().to_vec();
+    let index = devices.iter().position(is_slot).unwrap_or_else(|| {
+        devices.push(resourcev1::AllocatedDeviceStatus {
+            driver: DRIVER.into(),
+            pool: POOL.into(),
+            device: SLOT.into(),
+            ..default()
+        });
+        devices.len() - 1
+    });
+    let entry = &mut devices[index];
+    let uid = claim
+        .metadata
+        .uid
+        .as_deref()
+        .ok_or_else(|| io::Error::other("missing claim UID"))?;
+    entry.data = Some(runtime::RawExtension(instance(uid, backend.epoch())));
+    let conditions = entry.conditions.get_or_insert_default();
+    let now = metav1::Time::now();
+    for (name, status) in [
+        (READY, if ready { "True" } else { "False" }),
+        (FAILED, "False"),
+    ] {
+        let previous = conditions.iter().position(|c| c.type_ == name);
+        let condition = metav1::Condition {
+            type_: name.into(),
+            status: status.into(),
+            reason: if ready {
+                "SimulatedFabricCreated"
+            } else {
+                "Provisioning"
+            }
+            .into(),
+            message: if ready {
+                "Simulated fabric is ready for node attachment"
+            } else {
+                "Waiting for activation"
+            }
+            .into(),
+            observed_generation: claim.metadata.generation,
+            last_transition_time: previous
+                .map(|i| &conditions[i])
+                .filter(|c| c.status == status)
+                .map_or(&now, |c| &c.last_transition_time)
+                .clone(),
+        };
+        if let Some(index) = previous {
+            conditions[index] = condition;
+        } else {
+            conditions.push(condition);
+        }
+    }
+    let patch = json::json!({
+        "metadata": {
+            "uid": uid,
+            "resourceVersion": claim.metadata.resource_version
+        },
+        "status": { "devices": devices }
+    });
+    client
+        .resource_claims(NAMESPACE)
+        .patch_status(
+            &claim.name_any(),
+            &api::PatchParams::apply(DRIVER),
+            &api::Patch::Merge(&patch),
+        )
+        .await
+        .map_err(io::Error::other)?;
+    Ok(())
 }
 
 async fn claims(client: &kube::Client) -> io::Result<Vec<resourcev1::ResourceClaim>> {
@@ -161,10 +310,15 @@ async fn claims(client: &kube::Client) -> io::Result<Vec<resourcev1::ResourceCla
 }
 
 async fn withdraw(client: kube::Client) -> io::Result<()> {
+    let backend = Backend::read(&client).await?;
     if !claims(&client).await?.is_empty() {
         return Err(io::Error::other(
             "remove all fixture claims before withdrawal",
         ));
+    }
+    backend.release(&client).await?;
+    if Backend::read(&client).await?.state() != &State::Idle || !claims(&client).await?.is_empty() {
+        return Err(io::Error::other("fabric is no longer idle"));
     }
     publisher(client, Island::Retired)?
         .publish_once()
@@ -172,66 +326,41 @@ async fn withdraw(client: kube::Client) -> io::Result<()> {
         .map_err(io::Error::other)
 }
 
+// Each pass performs at most one mutation. Reading the backend first ensures
+// a stale list can never release a reservation made after that observation.
 async fn reconcile(client: &kube::Client) -> io::Result<()> {
-    let claims = claims(client).await?;
-    let mut owners = claims.iter().filter(|claim| allocated(claim));
-    let Some(owner) = owners.next() else {
-        // Deallocation removes device status in the API server. Never issue a
-        // slot-wide delete based on a previous poll or an empty list.
-        return Ok(());
+    let backend = Backend::read(client).await?;
+    let items = claims(client).await?;
+    let Some(claim) = holder(&items)? else {
+        return backend.release(client).await;
     };
-    if owners.next().is_some() {
-        return Err(io::Error::other("conflicting exclusive fabric allocations"));
-    }
-    let claim = ClaimRef {
-        name: owner.name_any(),
-        namespace: NAMESPACE.into(),
-        uid: owner.uid().unwrap_or_default(),
-    };
-    if claim.name.is_empty() || claim.uid.is_empty() {
-        return Err(io::Error::other("missing fabric claim identity"));
-    }
-    if ready(owner, &claim.uid) {
+    if claim.metadata.deletion_timestamp.is_some() {
         return Ok(());
     }
-    let mut report = ClaimDeviceStatus::new(
-        POOL.parse().map_err(io::Error::other)?,
-        SLOT.parse().map_err(io::Error::other)?,
-    );
-    report.data = Some(instance(&claim.uid));
-    let now = metav1::Time::now();
-    report.conditions = Some(
-        [(READY, "True"), (FAILED, "False")]
-            .into_iter()
-            .map(|(name, status)| {
-                let previous = slot_status(owner)
-                    .and_then(|d| d.conditions.as_ref())
-                    .and_then(|conditions| {
-                        conditions
-                            .iter()
-                            .find(|c| c.type_ == name && c.status == status)
-                    });
-                metav1::Condition {
-                    type_: name.into(),
-                    status: status.into(),
-                    reason: "SimulatedFabricCreated".into(),
-                    message: "Simulated fabric is ready for node attachment".into(),
-                    observed_generation: owner.metadata.generation,
-                    last_transition_time: previous
-                        .map_or(&now, |c| &c.last_transition_time)
-                        .clone(),
-                }
-            })
-            .collect(),
-    );
-    ClaimDeviceStatusPublisher::new(client.clone(), DRIVER.parse().map_err(io::Error::other)?)
-        .publish_fields(&claim, [report])
-        .await
-        .map_err(io::Error::other)?;
-    Ok(())
+    let marker = marker(claim, &backend)?;
+    match backend.state() {
+        State::Idle if marker == Marker::Absent => backend.reserve(client, claim).await,
+        State::Pending { owner, revision } if owner.matches(claim) => match marker {
+            Marker::Absent if claim.metadata.resource_version.as_ref() == Some(revision) => {
+                report(client, claim, &backend, false).await
+            }
+            Marker::Absent => backend.release(client).await,
+            Marker::Pending => backend.activate(client).await,
+            Marker::Ready => Err(io::Error::other("ready before activation")),
+        },
+        State::Active(owner) if owner.matches(claim) => match marker {
+            // Deallocation clears the marker even if the UID is reused.
+            Marker::Absent => backend.release(client).await,
+            Marker::Pending => report(client, claim, &backend, true).await,
+            Marker::Ready => Ok(()),
+        },
+        _ if marker == Marker::Absent => backend.release(client).await,
+        _ => Err(io::Error::other("fabric marker has no matching owner")),
+    }
 }
 
 async fn controller(client: kube::Client) -> io::Result<()> {
+    Backend::read(&client).await?;
     let publication = publisher(client.clone(), Island::active()?)?.spawn();
     tokio::select! {
         result = publication => Err(io::Error::other(format!("fabric publisher exited: {result:?}"))),

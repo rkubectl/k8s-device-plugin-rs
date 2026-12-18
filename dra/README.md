@@ -324,11 +324,13 @@ for provisioning that can finish before Pod binding. Waiting for the node
 preparer there would deadlock.
 
 The [shared fabric example](examples/shared_fabric/README.md) pairs a
-controller with a node service that only needs claim reads. Two Pods on
-different workers reference one named claim. The controller reports the
-simulated fabric ID before binding and each node exposes that ID through
-read-only CDI metadata. The example includes an isolated deployment,
-restart and reassignment tests, and a guarded withdrawal command.
+controller with a node service. Two Pods on different workers reference
+one named claim. The controller stores a separate allocation epoch in a
+dedicated ConfigMap and claim device status before binding. Nodes read the
+claim and that named ConfigMap to verify ownership before exposing the
+claim UID through read-only CDI metadata. Unprepare is local and UID-only.
+The example includes an isolated deployment, restart and reassignment
+tests, and a guarded withdrawal command.
 
 ### Migrating attribute and capacity keys for v0.10.0
 

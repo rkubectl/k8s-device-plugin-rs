@@ -5,6 +5,7 @@ use k8s_device_plugin_dra::DeviceMetadataOptions;
 use k8s_device_plugin_dra::DraPluginService;
 use k8s_device_plugin_dra::DraRegistrationServer;
 use k8s_device_plugin_dra_core::ClaimPreparer;
+use k8s_device_plugin_dra_core::ClaimRef;
 use k8s_device_plugin_dra_core::DriverName;
 use k8s_device_plugin_dra_core::PrepareError;
 use k8s_device_plugin_dra_core::PreparedDevice;
@@ -34,18 +35,38 @@ impl Endpoint {
             return Err(unavailable());
         }
 
-        // ResolvedClaim intentionally carries no controller-owned status.
-        // Recheck identity and allocation with readiness in a single fresh GET.
-        let current = self
-            .client
-            .resource_claims(claim)
-            .get(&claim.name)
-            .await
-            .map_err(|error| PrepareError::ResolutionFailed(error.to_string()))?;
+        let claims = self.client.resource_claims(claim);
+        let read = || async {
+            claims
+                .get(&claim.name)
+                .await
+                .map_err(|error| PrepareError::ResolutionFailed(error.to_string()))
+        };
+        let current = read().await?;
         if current.metadata.uid.as_ref() != Some(&claim.uid)
             || current.metadata.name.as_ref() != Some(&claim.name)
+            || current.metadata.deletion_timestamp.is_some()
             || !allocated(&current)
-            || !ready(&current, &claim.uid)
+        {
+            return Err(unavailable());
+        }
+        let backend = Backend::read(&self.client)
+            .await
+            .map_err(|_| unavailable())?;
+        let State::Active(owner) = backend.state() else {
+            return Err(unavailable());
+        };
+        if !owner.matches(&current)
+            || marker(&current, &backend).map_err(|_| unavailable())? != Marker::Ready
+        {
+            return Err(unavailable());
+        }
+        let latest = read().await?;
+        if !owner.matches(&latest)
+            || latest.metadata.deletion_timestamp.is_some()
+            || !allocated(&latest)
+            || latest.allocation() != current.allocation()
+            || marker(&latest, &backend).map_err(|_| unavailable())? != Marker::Ready
         {
             return Err(unavailable());
         }

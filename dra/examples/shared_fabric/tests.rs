@@ -99,61 +99,279 @@ async fn list(handle: &mut kube_mock::MockKubeHandle, items: Vec<resourcev1::Res
     );
 }
 
-async fn provision(mut owner: resourcev1::ResourceClaim) -> resourcev1::ResourceClaim {
-    let (client, mut handle) = mock_kube_client();
-    let script = async {
-        let old = kube_mock::resource_claim("released", NAMESPACE, "previous", None);
-        list(&mut handle, vec![old, owner.clone()]).await;
-        let get = respond(&mut handle, 200, &owner).await;
-        assert!(get.uri().path().ends_with("/resourceclaims/shared"));
-        let patch = respond(&mut handle, 200, &owner).await;
-        assert_eq!(patch.method(), http::Method::PATCH);
-        assert!(
-            patch
-                .uri()
-                .path()
-                .ends_with("/resourceclaims/shared/status")
+const BACKEND: &str = "/api/v1/namespaces/fabric-system/configmaps/fabric-slot";
+
+fn slot(counter: u64, state: json::Value) -> corev1::ConfigMap {
+    let record = json::json!({
+        "version": 1, "driver": DRIVER, "pool": POOL, "device": SLOT,
+        "counter": counter, "state": state
+    });
+    corev1::ConfigMap {
+        metadata: metav1::ObjectMeta {
+            namespace: Some("fabric-system".into()),
+            name: Some("fabric-slot".into()),
+            uid: Some("backend".into()),
+            resource_version: Some("store-rv".into()),
+            ..default()
+        },
+        data: Some(BTreeMap::from([("slot.json".into(), record.to_string())])),
+        ..default()
+    }
+}
+
+fn active(uid: &str, counter: u64) -> corev1::ConfigMap {
+    slot(
+        counter,
+        json::json!({"Active": {"namespace": NAMESPACE, "name": "shared", "uid": uid}}),
+    )
+}
+
+async fn read_slot(handle: &mut kube_mock::MockKubeHandle, map: &corev1::ConfigMap) {
+    let get = respond(handle, 200, map).await;
+    assert_eq!(get.method(), http::Method::GET);
+    assert_eq!(get.uri().path(), BACKEND);
+}
+
+// A new client/controller for each step. Only the wire state survives.
+struct Fixture {
+    map: corev1::ConfigMap,
+    claim: resourcev1::ResourceClaim,
+}
+
+impl Fixture {
+    fn new(claim: resourcev1::ResourceClaim) -> Self {
+        Self {
+            map: slot(0, json::json!("Idle")),
+            claim,
+        }
+    }
+
+    fn record(&self) -> json::Value {
+        json::from_str(&self.map.data.as_ref().unwrap()["slot.json"]).unwrap()
+    }
+
+    async fn step(&mut self, method: http::Method, code: u16) {
+        let (client, mut handle) = mock_kube_client();
+        let script = async {
+            read_slot(&mut handle, &self.map).await;
+            list(&mut handle, vec![self.claim.clone()]).await;
+            let (request, send) = handle.next_request().await.unwrap();
+            assert_eq!(request.method(), method);
+            let path = request.uri().path().to_owned();
+            let value = body(request).await;
+            let result = if method == http::Method::PUT {
+                assert_eq!(path, BACKEND);
+                assert_eq!(value["metadata"]["uid"], "backend");
+                assert_eq!(
+                    value["metadata"]["resourceVersion"],
+                    self.map.resource_version().unwrap()
+                );
+                if code != 409 {
+                    self.map = json::from_value(value).unwrap();
+                    self.map
+                        .metadata
+                        .resource_version
+                        .as_mut()
+                        .unwrap()
+                        .push('x');
+                }
+                json::to_vec(&self.map).unwrap()
+            } else {
+                assert_eq!(
+                    path,
+                    "/apis/resource.k8s.io/v1/namespaces/fabric-example/resourceclaims/shared/status"
+                );
+                assert_eq!(value["metadata"]["uid"], self.claim.uid().unwrap());
+                assert_eq!(
+                    value["metadata"]["resourceVersion"],
+                    self.claim.resource_version().unwrap()
+                );
+                assert_eq!(value["status"].as_object().unwrap().len(), 1);
+                if code != 409 {
+                    self.claim.status.as_mut().unwrap().devices =
+                        Some(json::from_value(value["status"]["devices"].clone()).unwrap());
+                    self.claim
+                        .metadata
+                        .resource_version
+                        .as_mut()
+                        .unwrap()
+                        .push('x');
+                }
+                json::to_vec(&self.claim).unwrap()
+            };
+            // 500 simulates a committed write whose successful reply was lost.
+            let result = if code == 200 {
+                result
+            } else {
+                json::to_vec(&kube::core::Status::failure("injected", "Conflict").with_code(code))
+                    .unwrap()
+            };
+            send.send_response(
+                http::Response::builder()
+                    .status(code)
+                    .body(kube::client::Body::from(result))
+                    .unwrap(),
+            );
+            drop(handle);
+        };
+        let (_, result) = tokio::join!(script, reconcile(&client));
+        assert_eq!(result.is_ok(), code == 200, "{result:?}");
+    }
+
+    async fn acquire(&mut self, code: u16) {
+        self.step(http::Method::PUT, code).await;
+        let pending = self.record();
+        assert_eq!(
+            pending["state"]["Pending"]["owner"]["uid"],
+            self.claim.uid().unwrap()
         );
-        let patch = body(patch).await;
-        assert_eq!(patch["metadata"]["uid"], owner.uid().unwrap());
-        assert_eq!(patch["metadata"]["resourceVersion"], "23");
-        assert_eq!(patch["status"].as_object().unwrap().len(), 1);
-        let devices = &patch["status"]["devices"];
-        assert_eq!(devices[0]["data"]["fabricID"], owner.uid().unwrap());
-        assert_eq!(devices[0]["conditions"][0]["status"], "True");
-        owner.status.as_mut().unwrap().devices = Some(json::from_value(devices.clone()).unwrap());
-    };
-    let (_, result) = tokio::join!(script, reconcile(&client));
-    result.unwrap();
-    owner
+        self.step(http::Method::PATCH, code).await;
+        let entry = &self.claim.device_statuses().unwrap()[0];
+        assert_eq!(entry.conditions.as_ref().unwrap()[0].status, "False");
+        self.step(http::Method::PUT, code).await;
+        assert_eq!(
+            self.record()["state"]["Active"]["uid"],
+            self.claim.uid().unwrap()
+        );
+        self.step(http::Method::PATCH, code).await;
+        let entry = &self.claim.device_statuses().unwrap()[0];
+        assert_eq!(entry.conditions.as_ref().unwrap()[0].status, "True");
+        assert_eq!(
+            entry.data.as_ref().unwrap().0,
+            json::json!({
+                "fabricID": self.claim.uid().unwrap(),
+                "allocationEpoch": format!("backend:{}", pending["counter"])
+            })
+        );
+    }
+
+    async fn observe(&self) -> io::Result<()> {
+        let (client, mut handle) = mock_kube_client();
+        let script = async {
+            read_slot(&mut handle, &self.map).await;
+            list(&mut handle, vec![self.claim.clone()]).await;
+            drop(handle);
+        };
+        tokio::join!(script, reconcile(&client)).1
+    }
+}
+
+async fn provision(owner: resourcev1::ResourceClaim) -> resourcev1::ResourceClaim {
+    let mut fixture = Fixture::new(owner);
+    fixture.acquire(200).await;
+    fixture.claim
 }
 
 #[tokio::test]
-async fn replay_is_quiet_and_replacement_disarms_stale_report() {
-    let old = provision(allocation("old")).await;
-    let (client, mut handle) = mock_kube_client();
-    let script = async {
-        list(&mut handle, vec![old]).await;
-        list(&mut handle, vec![allocation("old")]).await;
-        respond(&mut handle, 200, &allocation("old")).await;
-        let conflict = kube::core::Status::failure("replaced", "Conflict").with_code(409);
-        let patch = respond(&mut handle, 409, &conflict).await;
-        assert_eq!(patch.method(), http::Method::PATCH);
-        let retry = respond(&mut handle, 200, &allocation("new")).await;
-        assert_eq!(retry.method(), http::Method::GET);
-    };
-    let run = async {
-        reconcile(&client).await.unwrap();
-        assert!(
-            reconcile(&client)
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("uid mismatch")
-        );
-    };
-    tokio::join!(script, run);
-    provision(allocation("new")).await;
+async fn lost_responses_and_same_uid_reacquisition() {
+    let mut fixture = Fixture::new(allocation("old"));
+    fixture.acquire(500).await;
+    fixture.claim.metadata.resource_version = Some("reservation-change".into());
+    fixture.claim.status.as_mut().unwrap().reserved_for =
+        Some(vec![resourcev1::ResourceClaimConsumerReference {
+            name: "participant".into(),
+            resource: "pods".into(),
+            uid: "pod-uid".into(),
+            ..default()
+        }]);
+    fixture.observe().await.unwrap();
+    for (counter, uid) in [(2, "old"), (3, "old"), (4, "old"), (5, "new")] {
+        fixture.claim = allocation(uid);
+        fixture.claim.metadata.resource_version = Some(format!("revision-{counter}"));
+        // Exercise both absent timestamps and two allocations in the same second.
+        if counter >= 3 {
+            fixture.claim.allocation_mut().unwrap().allocation_timestamp =
+                Some(metav1::Time::from_second(100).unwrap());
+        }
+        fixture.step(http::Method::PUT, 200).await;
+        assert_eq!(fixture.record()["state"], "Idle");
+        assert_eq!(fixture.record()["counter"], counter - 1);
+        fixture.acquire(200).await;
+        assert_eq!(fixture.record()["counter"], counter);
+    }
+}
+
+#[tokio::test]
+async fn conflicts_require_a_new_observation_and_never_rebase_readiness() {
+    let mut fixture = Fixture::new(allocation("old"));
+    fixture.step(http::Method::PUT, 200).await;
+    fixture.step(http::Method::PATCH, 409).await;
+    fixture.claim.metadata.resource_version = Some("new".into());
+    fixture.step(http::Method::PUT, 200).await;
+    assert_eq!(fixture.record()["state"], "Idle");
+    fixture.step(http::Method::PUT, 200).await;
+    fixture.step(http::Method::PATCH, 200).await;
+    fixture.step(http::Method::PUT, 409).await;
+    assert_eq!(
+        fixture.claim.device_statuses().unwrap()[0]
+            .conditions
+            .as_ref()
+            .unwrap()[0]
+            .status,
+        "False"
+    );
+    fixture.step(http::Method::PUT, 200).await;
+    fixture.step(http::Method::PATCH, 409).await;
+    fixture.claim = allocation("old");
+    fixture.step(http::Method::PUT, 200).await;
+    assert_eq!(fixture.record()["state"], "Idle");
+    assert_eq!(fixture.record()["counter"], 2);
+}
+
+#[tokio::test]
+async fn rejects_corrupt_or_exhausted_state_and_ambiguous_holders() {
+    let mut fixture = Fixture::new(allocation("old"));
+    fixture.map = slot(u64::MAX, json::json!("Idle"));
+    assert!(
+        fixture
+            .observe()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("exhausted")
+    );
+    fixture.map = active("old", 1);
+    fixture.claim.allocation_results_mut().unwrap()[0].admin_access = Some(true);
+    assert!(
+        fixture
+            .observe()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("invalid")
+    );
+    fixture.claim = allocation("old");
+    fixture.claim.metadata.deletion_timestamp = Some(metav1::Time::now());
+    fixture.observe().await.unwrap();
+    assert!(Backend::try_from(active("old", 0)).is_err());
+    assert!(Backend::try_from(active("", 1)).is_err());
+    assert!(Backend::try_from(slot(1, json::json!("unknown"))).is_err());
+    fixture.map.data = None;
+    assert!(Backend::try_from(fixture.map).is_err());
+}
+
+#[tokio::test]
+async fn stale_empty_observation_and_withdrawal_use_original_backend_revision() {
+    for retire in [false, true] {
+        let (client, mut handle) = mock_kube_client();
+        let script = async {
+            read_slot(&mut handle, &active("old", 4)).await;
+            list(&mut handle, vec![]).await;
+            let conflict = kube::core::Status::failure("new owner", "Conflict").with_code(409);
+            let put = respond(&mut handle, 409, &conflict).await;
+            assert_eq!(put.method(), http::Method::PUT);
+            assert_eq!(body(put).await["metadata"]["resourceVersion"], "store-rv");
+            drop(handle);
+        };
+        let run = async {
+            if retire {
+                withdraw(client).await
+            } else {
+                reconcile(&client).await
+            }
+        };
+        assert!(tokio::join!(script, run).1.is_err());
+    }
 }
 
 fn worker(root: &Utf8Path) -> (DraPluginService, kube_mock::MockKubeHandle) {
@@ -180,6 +398,17 @@ async fn prepare(
     initial: &resourcev1::ResourceClaim,
     current: &resourcev1::ResourceClaim,
 ) -> dra::v1::NodePrepareResourceResponse {
+    let map = active(&initial.uid().unwrap(), 1);
+    prepare_with_backend(root, initial, current, &map, current).await
+}
+
+async fn prepare_with_backend(
+    root: &Utf8Path,
+    initial: &resourcev1::ResourceClaim,
+    current: &resourcev1::ResourceClaim,
+    map: &corev1::ConfigMap,
+    latest: &resourcev1::ResourceClaim,
+) -> dra::v1::NodePrepareResourceResponse {
     // Rebuild the entire node service each time to exercise restart recovery.
     let (service, mut handle) = worker(root);
     let uid = initial.uid().unwrap();
@@ -189,6 +418,16 @@ async fn prepare(
             assert_eq!(get.method(), http::Method::GET);
             assert!(get.uri().path().ends_with("/resourceclaims/shared"));
         }
+        if current.uid() == initial.uid()
+            && allocated(current)
+            && current.metadata.deletion_timestamp.is_none()
+        {
+            read_slot(&mut handle, map).await;
+            if current.device_statuses().is_some() && map == &active(&uid, 1) {
+                respond(&mut handle, 200, latest).await;
+            }
+        }
+        drop(handle);
     };
     let request = tonic::Request::new(dra::v1::NodePrepareResourcesRequest {
         claims: vec![reference(&uid)],
@@ -236,6 +475,16 @@ async fn independent_workers_restart_and_delayed_detach() {
             .any(|device| device.cdi_device_ids == ["fabric.example.com/metadata=old_fabric"])
     );
     assert_eq!(prepare(a.path(), &old, &old).await, first);
+    for (map, latest) in [
+        (active("old", 2), old.clone()),
+        (active("old", 1), allocation("old")),
+    ] {
+        let failed = prepare_with_backend(b.path(), &old, &old, &map, &latest).await;
+        assert!(!failed.error.is_empty());
+        assert!(failed.devices.is_empty());
+        assert_eq!(fs::read_dir(b.path()).unwrap().count(), 0);
+        assert_attached(a.path(), "old");
+    }
     assert_eq!(prepare(b.path(), &old, &old).await, first);
     assert_attached(a.path(), "old");
     detach(a.path(), "old").await;
@@ -285,7 +534,9 @@ async fn refuses_conflicting_owners_and_withdrawal_before_drain() {
     let script = async {
         let mut other = allocation("second");
         other.metadata.name = Some("competitor".into());
+        read_slot(&mut handle, &active("first", 1)).await;
         list(&mut handle, vec![allocation("first"), other]).await;
+        read_slot(&mut handle, &active("first", 1)).await;
         list(&mut handle, vec![allocation("first")]).await;
     };
     let run = async {
@@ -305,4 +556,122 @@ async fn refuses_conflicting_owners_and_withdrawal_before_drain() {
         );
     };
     tokio::join!(script, run);
+}
+
+#[tokio::test]
+async fn partial_claim_list_cannot_release_a_live_slot() {
+    let (client, mut handle) = mock_kube_client();
+    let script = async {
+        read_slot(&mut handle, &active("old", 1)).await;
+        let mut page = k8s_openapi::List::<resourcev1::ResourceClaim>::default();
+        page.metadata.continue_ = Some("next".into());
+        respond(&mut handle, 200, &page).await;
+        drop(handle);
+    };
+    let (_, result) = tokio::join!(script, reconcile(&client));
+    assert!(result.unwrap_err().to_string().contains("partial"));
+}
+
+#[tokio::test]
+async fn missing_or_replaced_config_map_is_never_adopted_by_a_write() {
+    let (client, mut handle) = mock_kube_client();
+    let script = async {
+        let missing = kube::core::Status::failure("missing", "NotFound").with_code(404);
+        let get = respond(&mut handle, 404, &missing).await;
+        assert_eq!(get.uri().path(), BACKEND);
+        let mut replaced = slot(4, json::json!("Idle"));
+        replaced.metadata.uid = Some("replacement".into());
+        let put = respond(&mut handle, 200, &replaced).await;
+        assert_eq!(put.method(), http::Method::PUT);
+        assert_eq!(body(put).await["metadata"]["uid"], "backend");
+    };
+    let run = async {
+        assert!(Backend::read(&client).await.is_err());
+        let original = Backend::try_from(active("old", 4)).unwrap();
+        assert!(original.release(&client).await.is_err());
+    };
+    tokio::join!(script, run);
+}
+
+#[tokio::test]
+async fn delayed_activation_and_release_cannot_overwrite_new_epoch() {
+    for uid in ["old", "new"] {
+        let mut fixture = Fixture::new(allocation("old"));
+        fixture.step(http::Method::PUT, 200).await;
+        let pending = Backend::try_from(fixture.map.clone()).unwrap();
+        fixture.step(http::Method::PATCH, 200).await;
+        fixture.step(http::Method::PUT, 200).await;
+        let first = Backend::try_from(fixture.map.clone()).unwrap();
+        fixture.claim = allocation(uid);
+        fixture.step(http::Method::PUT, 200).await;
+        fixture.acquire(200).await;
+        let (client, mut handle) = mock_kube_client();
+        let script = async {
+            let conflict = kube::core::Status::failure("changed", "Conflict").with_code(409);
+            for expected in ["store-rvx", "store-rvxx"] {
+                let request = respond(&mut handle, 409, &conflict).await;
+                assert_eq!(request.method(), http::Method::PUT);
+                let put = body(request).await;
+                assert_eq!(put["metadata"]["resourceVersion"], expected);
+                assert_ne!(
+                    put["metadata"]["resourceVersion"],
+                    fixture.map.resource_version().unwrap()
+                );
+            }
+            drop(handle);
+        };
+        let run = async {
+            assert!(pending.activate(&client).await.is_err());
+            assert!(first.release(&client).await.is_err());
+        };
+        tokio::join!(script, run);
+        fixture.observe().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn mismatched_markers_block_activation_and_reports_preserve_other_fields() {
+    let mut fixture = Fixture::new(allocation("old"));
+    fixture.step(http::Method::PUT, 200).await;
+    fixture.step(http::Method::PATCH, 200).await;
+    let entries = fixture
+        .claim
+        .status
+        .as_mut()
+        .unwrap()
+        .devices
+        .as_mut()
+        .unwrap();
+    let mut unrelated = entries[0].clone();
+    unrelated.driver = "other.example.com".into();
+    let mut condition = entries[0].conditions.as_ref().unwrap()[0].clone();
+    condition.type_ = "example.com/Other".into();
+    let network = resourcev1::NetworkDeviceData {
+        interface_name: Some("eth0".into()),
+        ..default()
+    };
+    entries[0].network_data = Some(network.clone());
+    entries[0]
+        .conditions
+        .as_mut()
+        .unwrap()
+        .push(condition.clone());
+    entries.push(unrelated.clone());
+    let marker = entries[0].data.take();
+    assert!(fixture.observe().await.is_err());
+    fixture
+        .claim
+        .status
+        .as_mut()
+        .unwrap()
+        .devices
+        .as_mut()
+        .unwrap()[0]
+        .data = marker;
+    fixture.step(http::Method::PUT, 200).await;
+    fixture.step(http::Method::PATCH, 200).await;
+    let entries = fixture.claim.device_statuses().unwrap();
+    assert_eq!(entries[1], unrelated);
+    assert_eq!(entries[0].network_data.as_ref(), Some(&network));
+    assert!(entries[0].conditions.as_ref().unwrap().contains(&condition));
 }

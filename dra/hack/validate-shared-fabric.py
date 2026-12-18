@@ -154,7 +154,17 @@ def held(claim, pods, events):
     )
 
 
-def validate_claim(claim):
+def record(backend):
+    slot = json.loads(backend["data"]["slot.json"])
+    require(slot["version"] == 1 and all(slot[k] == v for k, v in SLOT.items()), "Wrong backend")
+    return slot
+
+
+def epoch(backend):
+    return f"{uid(backend)}:{record(backend)['counter']}"
+
+
+def validate_claim(claim, backend):
     [result] = claim["status"]["allocation"]["devices"]["results"]
     [device] = claim["status"]["devices"]
     require(all(result[k] == device[k] == v for k, v in SLOT.items()), "Wrong slot")
@@ -162,7 +172,13 @@ def validate_claim(claim):
         result["request"] == "fabric" and all(result[k] == v for k, v in CONDITIONS.items()),
         "Wrong request or missing binding conditions",
     )
-    require(device["data"] == {"fabricID": uid(claim)}, "Stale fabric ID")
+    owner = {"namespace": WORK, "name": claim["metadata"]["name"], "uid": uid(claim)}
+    slot = record(backend)
+    require(slot["state"] == {"Active": owner} and slot["counter"] > 0, "Wrong active owner")
+    require(
+        device["data"] == {"fabricID": uid(claim), "allocationEpoch": epoch(backend)},
+        "Stale fabric identity",
+    )
     require(
         {c["type"]: c["status"] for c in device["conditions"]}
         == {DRIVER + "/Ready": "True", DRIVER + "/Failed": "False"},
@@ -263,6 +279,28 @@ class Fabric:
     def scale(self, count):
         self.k("scale", "deployment/participants", f"--replicas={count}")
 
+    def backend(self):
+        return self.get("configmap/fabric-slot", ns=SYSTEM)
+
+    def access(self):
+        for account in ("node", "controller"):
+            for verb, name in (("get", "fabric-slot"), ("update", "fabric-slot"), ("get", "other")):
+                allowed = name == "fabric-slot" and (verb == "get" or account == "controller")
+                try:
+                    answer = self.k(
+                        "auth",
+                        "can-i",
+                        verb,
+                        "configmaps/" + name,
+                        "--as=system:serviceaccount:fabric-system:" + account,
+                        ns=SYSTEM,
+                    )
+                except subprocess.CalledProcessError as exc:
+                    if exc.returncode != 1 or exc.stdout.strip() != "no":
+                        raise
+                    answer = "no"
+                require(answer == ("yes" if allowed else "no"), f"Unexpected {account} {verb} on {name}")
+
     def attachment(self, name, count):
         pods = [
             p
@@ -274,7 +312,7 @@ class Fabric:
         claim = self.get("resourceclaim/" + name)
         if reservations(claim) != {uid(p) for p in pods}:
             return None
-        validate_claim(claim)
+        validate_claim(claim, self.backend())
         placement = {p["spec"]["nodeName"]: uid(p) for p in pods}
         require(len(placement) == count and placement.keys() <= self.workers, "Wrong placement")
         files = {w: hashes(w) for w in self.workers}
@@ -319,10 +357,20 @@ class Fabric:
         ):
             return uid(pod)
 
+    def stop_controller(self):
+        self.k("scale", "deployment/controller", "--replicas=0", ns=SYSTEM)
+        until(
+            "Stopping controller",
+            lambda: not self.get("pods", "-l", "app=fabric-controller", ns=SYSTEM)["items"],
+        )
+
     def provision(self):
         self.k("label", "nodes", *sorted(self.workers), LABEL + "=a")
         # Kustomize includes objects in two namespaces. Do not override them.
+        self.k("apply", "-f", FIXTURE / "k8s/access.yaml", ns=None)
+        self.k("create", "-f", FIXTURE / "backend.yaml", ns=SYSTEM)
         self.k("apply", "-k", FIXTURE / "k8s", ns=None)
+        self.access()
         until("Waiting for controller and both plugins", self.drivers)
         slices = until("Waiting for shared slot", self.slices)
         [published] = slices
@@ -330,11 +378,7 @@ class Fabric:
             published["spec"]["devices"] == [{"name": SLOT["device"], **CONDITIONS}],
             "Missing binding conditions",
         )
-        self.k("scale", "deployment/controller", "--replicas=0", ns=SYSTEM)
-        until(
-            "Stopping controller",
-            lambda: not self.get("pods", "-l", "app=fabric-controller", ns=SYSTEM)["items"],
-        )
+        self.stop_controller()
         self.k("apply", "-f", FIXTURE / "workload.yaml")
         pending = until("Waiting for both unbound reservations", self.binding)
         self.k("scale", "deployment/controller", "--replicas=1", ns=SYSTEM)
@@ -350,6 +394,8 @@ class Fabric:
         return slices, before
 
     def restart(self, slices, before):
+        backend = self.backend()
+        self.k("apply", "-k", FIXTURE / "k8s", ns=None)
         drivers = until("Checking restored controller", self.drivers)
         for resource in ("deployment/controller", "daemonset/node"):
             print("Restarting", resource, file=sys.stderr, flush=True)
@@ -358,6 +404,7 @@ class Fabric:
         restarted = until("Checking restarted driver Pods", self.drivers)
         require(
             drivers.isdisjoint(restarted)
+            and self.backend() == backend
             and self.slices() == slices
             and self.attachment("shared", 2) == before,
             "Restart changed live attachments",
@@ -377,6 +424,49 @@ class Fabric:
                 raise
         else:
             raise RuntimeError("Withdrawal succeeded while occupied")
+
+    def reacquire(self, before):
+        # Hide deallocation from the controller. The old backend still owns the
+        # same UID when it next sees a new allocation without a device marker.
+        stale = self.backend()
+        self.stop_controller()
+        self.scale(0)
+
+        def drained():
+            claim = self.get("resourceclaim/shared")
+            return (
+                not self.get("pods")["items"]
+                and not any(
+                    claim.get("status", {}).get(k) for k in ("allocation", "devices", "reservedFor")
+                )
+                and all(not hashes(w) for w in self.workers)
+            )
+
+        until("Waiting for release with controller offline", drained)
+        self.scale(2)
+        pending = until("Waiting for same-UID allocation", self.binding)
+        require(uid(pending) == uid(before[0]) and self.backend() == stale, "Lost original identity")
+        self.k("scale", "deployment/controller", "--replicas=1", ns=SYSTEM)
+        renewed = until("Checking a fresh epoch for the same UID", lambda: self.attachment("shared", 2))
+        current = self.backend()
+        require(
+            uid(renewed[0]) == uid(pending)
+            and reservations(renewed[0]) == reservations(pending)
+            and uid(current) == uid(stale)
+            and record(current)["counter"] > record(stale)["counter"],
+            "Same-UID acquisition reused stale state",
+        )
+        # Send the old owner's conditional release. Only a real conflict counts.
+        stale["data"]["slot.json"] = json.dumps({**record(stale), "state": "Idle"})
+        try:
+            self.k("replace", "-f", "-", input=json.dumps(stale), ns=SYSTEM, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as exc:
+            if "(Conflict)" not in exc.stderr:
+                raise
+        else:
+            raise RuntimeError("Stale release succeeded")
+        require(self.backend() == current, "Stale release changed backend")
+        return renewed
 
     def reassign(self, before):
         claim, both, files = before
@@ -420,6 +510,9 @@ class Fabric:
         }
 
     def retire(self, slices):
+        # Leave residual ownership for the one-shot withdrawal to recover.
+        self.stop_controller()
+        active = self.backend()
         self.k("delete", "pod/waiting-consumer")
         until("Waiting for both workers to detach", lambda: all(not hashes(w) for w in self.workers))
         self.k("delete", "resourceclaim/waiting", "deployment/participants")
@@ -442,11 +535,26 @@ class Fabric:
             "wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/retire", "--timeout=90s", ns=SYSTEM
         )
         require(not self.slices(), "Withdrawal left advertised inventory")
+        idle = self.backend()
+        require(
+            record(idle)["state"] == "Idle" and epoch(idle) == epoch(active), "Backend did not drain"
+        )
 
     def exercise(self):
         slices, before = self.provision()
         self.restart(slices, before)
-        result = self.reassign(before)
+        original = self.backend()
+        renewed = self.reacquire(before)
+        reacquired = self.backend()
+        result = self.reassign(renewed)
+        replacement = self.backend()
+        require(
+            uid(replacement) == uid(original)
+            and record(replacement)["counter"] > record(reacquired)["counter"],
+            "Reused epoch",
+        )
+        result["epochs"] = [epoch(b) for b in (original, reacquired, replacement)]
+        result["initialParticipants"] = before[1]
         self.retire(slices)
         return {"image": self.image, "slice": uid(slices[0]), **result, "remainingSlices": 0}
 

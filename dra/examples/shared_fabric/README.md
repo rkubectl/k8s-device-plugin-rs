@@ -16,23 +16,37 @@ Treat the ID as public. Use only a disposable, trusted test cluster.
    seconds it lists claims in `fabric-example`. It accepts a single exclusive
    result for this driver, pool, device and request `fabric`. The fixture
    assumes no other users of this driver in the cluster.
-2. Provisioning consists of writing the claim UID to device status
-   `data.fabricID` with `Ready=True` and `Failed=False`. The controller owns
-   that device's data and conditions. It skips ready instances and uses
-   the status publisher's UID, allocation and resourceVersion checks for
-   writes. No Pod needs to bind before this step.
-3. On each worker the [node service](node.rs) resolves the claim and checks
-   the current UID, allocation, ID and conditions again. The existing
-   [metadata adapter](../../../docs/dra-container-metadata.md) mounts the
-   UID as `metadata.uid` in the container. Restart reuses the local journal.
-   Unprepare cleans up only this worker's files for that UID.
-4. [Kubernetes clears device status on deallocation](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/registry/resource/resourceclaim/strategy.go#L331-L381).
-   The [scheduling experiment](../../../docs/validation/9rsd-2026-12-18.json)
-   showed that the old claim can survive slot reassignment. Keeping all
-   simulated global state on the claim avoids a deferred slot-wide delete.
-   Reallocation of the same UID represents the same logical fabric. A real
-   backend must distinguish allocation epochs, revoke old access and
-   condition hardware release on the current owner before allowing reuse.
+2. A dedicated [ConfigMap](backend.yaml) in `fabric-system` simulates a
+   persistent backend. Its `slot.json` record moves from Idle to Pending to
+   Active. Each reservation increments a counter, which survives release.
+   The ConfigMap UID and counter together form `allocationEpoch`. The public
+   `fabricID` remains the claim UID. Neither value grants access.
+3. The controller reads the backend before listing claims. Each pass makes
+   at most one conditional change. It reserves against the observed claim
+   revision, writes the epoch with Ready=False and Failed=False, verifies
+   the stored marker, activates the backend and finally sets Ready=True.
+   A conflict or lost response starts another pass with fresh reads.
+   Before the marker is stored a changed claim revision burns the unused
+   reservation. Afterward, changes to consumers leave the epoch intact.
+4. Each [node](node.rs) checks the ready claim, the active backend owner
+   and epoch, then rereads the claim before returning prepared devices.
+   The [metadata adapter](../../../docs/dra-container-metadata.md) mounts
+   `metadata.uid` and reuses its local journal on restart. A worker that
+   cannot verify ownership fails preparation independently.
+5. [Kubernetes clears device status on deallocation](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/registry/resource/resourceclaim/strategy.go#L331-L381).
+   A missing marker after activation requires a fresh epoch even when the
+   same claim reacquires the slot between polls. Release uses the original
+   ConfigMap UID and resourceVersion. Late requests cannot revoke a newer
+   owner. A terminating claim with an allocation still occupies the slot.
+
+The API server makes each write conditional. Claim and ConfigMap updates
+are separate operations. Keep one controller and one trusted status writer.
+A missing or inconsistent backend requires operator investigation. Stop
+submissions and drain before recovery. Never reset a live counter or
+manually clear the marker. A real device must enforce epochs on privileged
+operations and revoke existing access. Kubelet unprepare supplies only a
+claim UID, so it cannot distinguish local teardown requests for successive
+epochs of that UID. It only removes local files and never releases the slot.
 
 ## Offline verification
 
@@ -44,8 +58,9 @@ K8S_OPENAPI_ENABLED_VERSION=1.37 cargo test --locked -p k8s-device-plugin-dra --
 
 The tests exercise the publisher, controller status patches, prepare and
 unprepare handlers and independent temporary CDI stores with a mock API.
-They cover conflicts, restart, stale detach, invalid readiness and refusal
-to withdraw with outstanding claims.
+They cover interrupted writes, conflict recovery, same-UID reuse, partial
+attachment and guarded withdrawal. The live test also hides a release from
+the controller and requires a stale conditional release to fail.
 
 ## Repeatable two-worker test
 
@@ -79,12 +94,19 @@ with `python3 dra/hack/test-validate-shared-fabric.py`.
 
 ## Live validation
 
-The [automated runs on Kubernetes v1.36.4 and v1.37.0](../../../docs/validation/c59t-2026-12-18.json)
+The [fencing runs on Kubernetes v1.36.4 and v1.37.0](../../../docs/validation/koi7-2026-12-18.json)
 used the same arm64 GNU image built with the 1.36 schema. The v1.38.0
 `kubectl` client exceeded the supported one-minor skew for v1.36.4.
 The musl Dockerfile below was outside these runs.
 
-On both versions, two Pods on different workers read the same fabric ID
+Both runs observed epochs 1, 2 and 3 on one backend. The controller
+missed the first deallocation. The same claim acquired epoch 2 and the
+API server rejected a delayed release from epoch 1. A different claim
+received epoch 3. With the controller stopped, withdrawal returned the
+backend to Idle with counter 3 and removed the slice.
+
+As in the [earlier lifecycle runs](../../../docs/validation/c59t-2026-12-18.json),
+two Pods on different workers read the same fabric ID
 and kept their attachments across controller and node plugin restarts.
 The waiting Pod acquired the slot with a new ID after the last original
 consumer exited, while the old claim still existed. See the
@@ -102,11 +124,18 @@ Keep the driver and its service accounts separate from workload authors.
 
 The controller needs cluster-wide slice publication, driver-specific
 `arbitrary-node:patch`, and namespaced claim reads and status patches.
-Node processes only read claims in the workload namespace and require
-trusted writable host mounts for kubelet and CDI. The fixture grants broad
-slice permissions. Restrict slice writes and class use through admission
+The controller can get and update only the named `fabric-slot` ConfigMap
+in `fabric-system`. Nodes can get that object and read workload claims.
+They require trusted writable host mounts for kubelet and CDI. The fixture
+grants broad slice permissions. Restrict slice writes and class use through admission
 before considering a shared cluster. Keep `maxSurge: 0` for node updates.
 The socket probe omits `--ready` because inventory belongs to the controller.
+
+For upgrades and rollback, drain and retire the previous fixture first.
+Install matching workers and controller together in clean namespaces.
+Create the backend exactly once. It is excluded from the Kustomization
+so routine reapplication cannot reset its state. If creation reports
+AlreadyExists, stop and inspect the existing backend before proceeding.
 
 Build the validation image from the workspace root and load
 `shared-fabric:local` onto every scheduling node. The driver image policy
@@ -119,7 +148,10 @@ container build -f dra/Dockerfile --build-arg DRA_EXAMPLE=shared_fabric -t share
 # Load the image with the cluster provider before applying the fixture.
 cd dra/examples/shared_fabric
 kubectl label nodes "${WORKER_A:?}" "${WORKER_B:?}" fabric.example.com/island=a
+kubectl apply -f k8s/access.yaml
+kubectl create -f backend.yaml
 kubectl apply -k k8s
+kubectl -n fabric-system get configmap fabric-slot -o yaml
 kubectl -n fabric-system rollout status deployment/controller --timeout=120s
 kubectl -n fabric-system rollout status daemonset/node --timeout=120s
 kubectl get resourceslices --field-selector spec.driver=fabric.example.com -o yaml
@@ -139,8 +171,9 @@ logs. Scale the workload down to one replica to check independent detach.
 Stop new submissions. Drain consumers before removing their claim or
 stopping node services. Stop the sole controller, then run withdrawal with
 the isolated kubeconfig from the same example directory. It requires an
-empty workload namespace claim list and uses the publisher's guarded
-deletion. Keep credentials and the driver installed until the slice is gone.
+empty claim list, conditionally clears residual ownership and checks
+for Idle and an empty list again before withdrawing inventory. Keep
+credentials and the driver installed until the slice is gone.
 
 ```sh
 kubectl -n fabric-example delete deployment participants --cascade=foreground --wait
@@ -149,7 +182,9 @@ kubectl delete deviceclass fabric.example.com
 kubectl -n fabric-system delete deployment controller --cascade=foreground --wait
 K8S_OPENAPI_ENABLED_VERSION=1.37 cargo run --locked -p k8s-device-plugin-dra --example shared_fabric -- withdraw
 kubectl get resourceslices --field-selector spec.driver=fabric.example.com
-# Continue only after confirming that no slice remains.
+kubectl -n fabric-system get configmap fabric-slot -o yaml
+# Continue only after confirming Idle and no remaining slice.
+kubectl delete -f backend.yaml
 kubectl delete -k k8s --ignore-not-found
 kubectl label nodes "${WORKER_A:?}" "${WORKER_B:?}" fabric.example.com/island-
 ```

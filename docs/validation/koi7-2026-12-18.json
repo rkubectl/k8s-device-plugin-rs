@@ -1,0 +1,111 @@
+{
+  "task": "k8s-device-plugin-rs-koi7",
+  "date": "2026-12-18",
+  "runner": "dra/hack/validate-shared-fabric.py",
+  "scope": "Simulated single-writer slot ownership and CDI lifecycle. No physical hardware, traffic, isolation or same-UID local unprepare fencing.",
+  "environment": {
+    "helper": "1.8.0-k8s-versioned (7b8465d)",
+    "architecture": "arm64",
+    "rosetta": false,
+    "sharedImageStore": false,
+    "kubectl": "v1.38.0",
+    "clientSkew": "Outside the supported one-minor range for v1.36.4."
+  },
+  "build": {
+    "base": "30f5fee",
+    "overlaySha256": {
+      "dra/examples/shared_fabric/main.rs": "d16e600c6f23c5ea617f6e92b5e0374d59fca05aa5998fd251d83a7c3a02853a",
+      "dra/examples/shared_fabric/node.rs": "f0d1b12df68fa808b398bd8caaa8bfff14e26f1c973ef3ebc1eae2fd739f7021",
+      "dra/examples/shared_fabric/backend.rs": "a55f571ba07396a039c8467acc9d8ef78422dc9763ac19b68b1dbd102601ee94",
+      "dra/src/ext.rs": "9afb5d589cfac168e64587dc511b612b20929e98258f026445adad304b0e86bf"
+    },
+    "schema": "1.36",
+    "rustc": "1.98.1",
+    "target": "aarch64-unknown-linux-gnu",
+    "profile": "dev, stripped, offline, locked",
+    "driverManifest": "sha256:ba13002eab775a023a905560784103c04a8f95fa3b148c3b2d2bdc2b6d0d7a65",
+    "dockerfileTested": false
+  },
+  "runs": [
+    {
+      "profile": "dra-fab-bfacdc78b1",
+      "version": "v1.36.4",
+      "image": "sha256:c5b9eca0af17f44a101636e63bacbb8d75c635c2dd7a004233ce062612f043c0",
+      "slice": "5217da9e-5bc6-49d3-8487-1817cf57de28",
+      "shared": "6c779892-f5ec-418a-9058-c10272a82cfa",
+      "participants": {
+        "dra-fab-bfacdc78b1-worker-2": "dcaa9e60-2a56-44d2-b2e4-283434153390",
+        "dra-fab-bfacdc78b1-worker-1": "135f57b3-8cce-4416-bc42-992455da8c17"
+      },
+      "survivor": {
+        "dra-fab-bfacdc78b1-worker-1": "135f57b3-8cce-4416-bc42-992455da8c17"
+      },
+      "waiting": "3b7b9047-07f6-40ce-86a0-112f9b55a94b",
+      "replacement": {
+        "dra-fab-bfacdc78b1-worker-2": "53ee00b5-3530-47e0-a4eb-13d05f20e0f6"
+      },
+      "epochs": [
+        "1feb29b1-73ee-454d-b57d-6adacc3caee4:1",
+        "1feb29b1-73ee-454d-b57d-6adacc3caee4:2",
+        "1feb29b1-73ee-454d-b57d-6adacc3caee4:3"
+      ],
+      "initialParticipants": {
+        "dra-fab-bfacdc78b1-worker-2": "b79f1549-2a64-4bb1-9362-01877ccb86d9",
+        "dra-fab-bfacdc78b1-worker-1": "5167eba7-24ef-46d9-9e51-816ca1398524"
+      },
+      "remainingSlices": 0,
+      "nodeImage": "docker.io/kindest/node@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed"
+    },
+    {
+      "profile": "dra-fab-274c4a4343",
+      "version": "v1.37.0",
+      "image": "sha256:c5b9eca0af17f44a101636e63bacbb8d75c635c2dd7a004233ce062612f043c0",
+      "slice": "5e9db136-84f0-444f-af57-b2867ff3589d",
+      "shared": "1ea6f90b-4861-4db9-bbf8-2e6ae73c2eb4",
+      "participants": {
+        "dra-fab-274c4a4343-worker-1": "02e3ca0a-0199-4a32-b68f-238e8a521749",
+        "dra-fab-274c4a4343-worker-2": "bfee45b0-d382-43ab-b451-8a0dd79bb27c"
+      },
+      "survivor": {
+        "dra-fab-274c4a4343-worker-1": "02e3ca0a-0199-4a32-b68f-238e8a521749"
+      },
+      "waiting": "86b20583-6bdc-4da7-a149-ca23c71bd896",
+      "replacement": {
+        "dra-fab-274c4a4343-worker-1": "5f8a1bde-3bc1-4ca6-a8f1-bb8b84d06662"
+      },
+      "epochs": [
+        "539c49d2-612f-41c7-b69e-5b0370b3033f:1",
+        "539c49d2-612f-41c7-b69e-5b0370b3033f:2",
+        "539c49d2-612f-41c7-b69e-5b0370b3033f:3"
+      ],
+      "initialParticipants": {
+        "dra-fab-274c4a4343-worker-2": "4626b98c-efee-4928-9eaa-9d18735824ea",
+        "dra-fab-274c4a4343-worker-1": "fe53a8ac-5451-4c2b-81a7-be743d14508f"
+      },
+      "remainingSlices": 0,
+      "nodeImage": "docker.io/kindest/node@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5"
+    }
+  ],
+  "epochOrder": [
+    "Initial shared claim",
+    "Same UID reacquired while controller offline",
+    "Competing claim after final original consumer exited"
+  ],
+  "verifiedForBoth": [
+    "Only fabric-slot get/update for controller and get for node in fabric-system",
+    "BindingConditionsPending before Scheduled for all five consumers",
+    "Reapplying manifests and restarting preserved backend, allocation, participant UIDs and file hashes",
+    "Same UID received a higher counter after missed deallocation",
+    "Stale conditional release returned Conflict and preserved the active record",
+    "Competing claim blocked until independent detach and final release",
+    "Late deletion preserved replacement",
+    "Controller stopped before last drain, one-shot withdrawal recovered residual ownership, retained the final idle counter and removed the slice"
+  ],
+  "cleanup": {
+    "temporaryProfilesAndKubeconfigsRemoved": true,
+    "unchangedSavedProfiles": 14,
+    "unchangedSavedNodes": 8,
+    "builder": "remained stopped",
+    "unchangedContextConfigImagesPropertiesAndBundledPlugin": true
+  }
+}

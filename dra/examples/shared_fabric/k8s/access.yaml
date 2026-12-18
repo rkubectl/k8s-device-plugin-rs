@@ -96,3 +96,53 @@ subjects:
   - kind: ServiceAccount
     name: node
     namespace: fabric-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: manage-slot
+  namespace: fabric-system
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [fabric-slot]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: manage-slot
+  namespace: fabric-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: manage-slot
+subjects:
+  - kind: ServiceAccount
+    name: controller
+    namespace: fabric-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: read-slot
+  namespace: fabric-system
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [fabric-slot]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: read-slot
+  namespace: fabric-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: read-slot
+subjects:
+  - kind: ServiceAccount
+    name: node
+    namespace: fabric-system

@@ -1,0 +1,9 @@
+# Create once in a new namespace. Never apply over a running instance.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fabric-slot
+  namespace: fabric-system
+data:
+  slot.json: |
+    {"version":1,"driver":"fabric.example.com","pool":"island-a","device":"slot-0","counter":0,"state":"Idle"}
