@@ -4,7 +4,8 @@
 this workspace. A DRA driver publishes the devices present on each node as
 Kubernetes `ResourceSlice` objects, then serves kubelet's
 `NodePrepareResources` and `NodeUnprepareResources` RPCs for the claims
-allocated to that node.
+allocated to that node. A [standalone publisher](#cluster-wide-publication)
+can also advertise inventory accessible from multiple nodes.
 
 ## Status and scope
 
@@ -215,7 +216,7 @@ surplus slices. Adding devices again advances the same pool's generation.
 Repeated empty snapshots leave the generation unchanged.
 
 Pool names may contain slash-separated DNS subdomains, up to 253 bytes total.
-ResourceSlice names follow `<index>-<driver>-<node>-<hash>`, for example
+Node-local ResourceSlice names follow `<index>-<driver>-<node>-<hash>`, for example
 `00000-dra.example.com-worker-01-14008a39d2bec005` when the pool is also
 `worker-01`. The hexadecimal index starts at zero and uses at least five
 digits. It widens for the entire pool when needed so names sort in numeric
@@ -250,6 +251,66 @@ earlier retry.
 from DRA publication or scheduling. Omit unavailable devices from inventory or
 use explicit device taints; allocated-device health uses the independent
 reporter below.
+
+### Cluster-wide publication
+
+Use `ResourceSlicePublisher::for_cluster` when one logical device is reachable
+from several nodes. The caller supplies an existing `ResourcePool` backend.
+For a preprovisioned slot reachable throughout the cluster, publish one copy
+of the device in one pool.
+
+```rust
+use k8s_device_plugin_dra::ClusterAccess;
+use k8s_device_plugin_dra::ResourceSlicePublisher;
+use k8s_device_plugin_dra_core::DriverName;
+use k8s_device_plugin_dra_core::ResourcePool;
+
+async fn publish(
+    client: kube::Client,
+    driver: DriverName,
+    inventory: impl ResourcePool + 'static,
+) -> kube::Result<()> {
+    let publisher = ResourceSlicePublisher::for_cluster(
+        client,
+        driver,
+        "fabric-a",
+        ClusterAccess::AllNodes,
+        inventory,
+    )?;
+    publisher.publish_once().await
+}
+```
+
+For a subset of nodes, pass `ClusterAccess::NodeSelector(selector)` with
+a `k8s_openapi::api::core::v1::NodeSelector` containing exactly one term.
+The same access applies to every pool and slice in this snapshot. Changing
+access advances the pool generation while retaining names. Use separate
+publisher IDs and disjoint pool names for different access domains.
+
+- Run one active writer per driver and stable, nonblank publisher ID.
+  Serialize calls to `publish_once()` or use `spawn()` for polling and retries.
+  Reuse the ID across restarts. It is visible in logs and the
+  `k8s-device-plugin.rs/publisher-id` annotation. Keep secrets out of it.
+- Reserve each pool name across **all** publishers of that driver, including
+  node plugins. A conflicting pool or name blocks that pool. A writer never
+  adopts unmarked slices. If admission strips the marker, investigate the
+  stored object and correct the policy before retrying.
+- Grant the publisher cluster-scoped `list`, `create`, `update` and `delete`
+  on `resource.k8s.io` ResourceSlices. Publication alone needs no Node or
+  claim reads. Restrict write access to trusted principals. The annotation
+  identifies inventory and provides no authorization or leader election.
+- Publish only complete snapshots. Retain the last good inventory on failed
+  discovery. An omitted pool is withdrawn and an empty map withdraws every
+  pool owned by this writer. No Node owns these slices, so stopping the
+  process leaves inventory advertised. To retire a writer, stop new use,
+  drain allocations, reconcile an empty map and verify removal before
+  retiring its credentials.
+
+This API only advertises inventory. It neither registers a kubelet plugin
+nor suppresses kubelet preparation. Supply the node service separately when
+required. Use [binding conditions](../docs/dra-binding-conditions.md) only
+for provisioning that can finish before Pod binding. Waiting for the node
+preparer there would deadlock.
 
 ### Migrating attribute and capacity keys for v0.10.0
 
@@ -431,8 +492,8 @@ See [preparation-time policy](../docs/dra-device-taints.md#preparation-time-poli
 Set `RUST_LOG=info,k8s_device_plugin_dra::resourceslice=debug` in the
 example driver to see one `ResourceSlice publication` event per completed
 reconciliation. The same tracing target covers direct `publish_once()`
-calls and background polls. Counts span all pools for that driver and
-node and reset on each attempt.
+calls and background polls. Counts span all pools in the publication snapshot
+and reset on each attempt.
 
 ```text
 ResourceSlice publication driver="dra.example.com" node="worker-01" created=2 updated=0 deleted=0 failures=0 unchanged=false
@@ -446,7 +507,8 @@ ResourceSlice publication driver="dra.example.com" node="worker-01" created=2 up
   pool failure.
 - `unchanged=true` means the attempt succeeded without any accepted writes.
 
-Group events by `driver` and `node`. After inventory stabilizes, expect
+Group events by `driver` and `node` or, for cluster inventory, `driver` and
+`writer`. After inventory stabilizes, expect
 `unchanged=true` on subsequent polls. Repeated updates or create/delete
 cycles with stable inventory indicate churn. Compare slice generations
 and owner references, and check the accompanying warnings for failed

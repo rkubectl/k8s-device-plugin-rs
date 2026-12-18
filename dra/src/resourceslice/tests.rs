@@ -17,6 +17,7 @@ use k8s_device_plugin_test::kube_mock::respond;
 use super::*;
 use crate::tests::CapturedEvents;
 
+mod cluster;
 mod counters;
 
 fn assert_publications(captured: &CapturedEvents, expected: &[&str]) {
@@ -1482,6 +1483,10 @@ async fn adding_binding_conditions_advances_generation_and_preserves_taints() {
     };
     let (_, result) = tokio::join!(script, publisher.publish_once());
     result.unwrap();
+}
+
+fn slice_names(driver: &str, node: &str, pool: &str, count: usize) -> impl Iterator<Item = String> {
+    PublicationScope::Node(node.parse().unwrap()).slice_names(driver, pool, count)
 }
 
 #[test]

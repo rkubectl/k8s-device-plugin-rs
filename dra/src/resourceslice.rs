@@ -12,9 +12,12 @@ use counters::MAX_COUNTER_SETS_PER_SLICE;
 use counters::consumptions_to_wire;
 use counters::counter_sets_to_wire;
 use counters::validate_counter_references;
+pub use scope::ClusterAccess;
+use scope::PublicationScope;
 use stored::DroppedFields;
 
 mod counters;
+mod scope;
 mod stored;
 
 /// Devices change far less often than a device's health status, so this
@@ -35,6 +38,7 @@ const MAX_BINDING_CONDITIONS_PER_DEVICE: usize = 4;
 struct Reconciliation {
     failed_pools: BTreeSet<PoolName>,
     conflicting_names: BTreeSet<String>,
+    foreign_pools: BTreeSet<String>,
     created: usize,
     updated: usize,
     deleted: usize,
@@ -69,26 +73,6 @@ impl PublicationFailure {
             *failure = Some(next);
         }
     }
-}
-
-fn slice_names(
-    driver_name: &str,
-    node_name: &str,
-    pool_name: &str,
-    count: usize,
-) -> impl Iterator<Item = String> {
-    // Match the Go controller's minimum width and keep lexical order across
-    // the entire pool, including shared-counter slices.
-    let width = format!("{:05x}", count.saturating_sub(1)).len();
-    // '|' cannot occur in any validated component. A 17-byte budget retains
-    // just the separator and the existing 16-digit identity hash.
-    let identity = format!("{driver_name}|{node_name}|{pool_name}");
-    let hash_suffix = k8s_device_plugin_core::sanitize_socket_name(&identity, 17);
-    let mut label = format!("{driver_name}-{node_name}");
-    label.truncate(63 - width - 1 - hash_suffix.len());
-    // Truncation may split a DNS component or leave a trailing dot.
-    let suffix = format!("{}{hash_suffix}", label.trim_end_matches(['.', '-']));
-    (0..count).map(move |index| format!("{index:0width$x}-{suffix}"))
 }
 
 fn inventory_device_to_wire(
@@ -275,13 +259,14 @@ impl ResourceSlicePublishTrigger {
 
 /// Reconciles a [`ResourcePool`]'s complete snapshot against the API server.
 ///
-/// The publisher owns all slices for its driver and node. One publication
+/// Use [`Self::new`] for a node or [`Self::for_cluster`] for inventory shared
+/// across nodes. Each publisher is authoritative within its scope. One publication
 /// takes one full snapshot, publishes every desired slice before deleting
 /// stale ones, and keeps generation/count coherent across split slices.
 pub struct ResourceSlicePublisher {
     client: kube::Client,
     driver_name: DriverName,
-    node_name: NodeName,
+    scope: PublicationScope,
     resource_pool: Arc<dyn ResourcePool>,
     poll_interval: Duration,
     retry_base_delay: Duration,
@@ -306,11 +291,64 @@ impl ResourceSlicePublisher {
         node_name: NodeName,
         resource_pool: P,
     ) -> Self {
+        Self::with_scope(
+            client,
+            driver_name,
+            PublicationScope::Node(node_name),
+            resource_pool,
+        )
+    }
+
+    /// Publishes all pools in a snapshot with the same access, independently
+    /// of node registration. Keep one active writer per stable ID and use
+    /// distinct pool names across all publishers of a driver.
+    ///
+    /// Only submit complete snapshots. An empty snapshot withdraws this
+    /// writer's inventory. Stopping publication leaves the slices in place.
+    ///
+    /// # Errors
+    ///
+    /// Returns an invalid configuration error for a blank writer ID or
+    /// a node selector with anything other than one term.
+    pub fn for_cluster<P: ResourcePool + 'static>(
+        client: kube::Client,
+        driver_name: DriverName,
+        writer_id: impl Into<String>,
+        access: ClusterAccess,
+        resource_pool: P,
+    ) -> kube::Result<Self> {
+        let writer = writer_id.into();
+        if writer.trim().is_empty() {
+            return Err(invalid_publication(
+                "cluster publisher requires a nonempty writer ID",
+            ));
+        }
+        if let ClusterAccess::NodeSelector(selector) = &access
+            && selector.node_selector_terms.len() != 1
+        {
+            return Err(invalid_publication(
+                "ResourceSlice node selector requires exactly one term",
+            ));
+        }
+        Ok(Self::with_scope(
+            client,
+            driver_name,
+            PublicationScope::Cluster { writer, access },
+            resource_pool,
+        ))
+    }
+
+    fn with_scope(
+        client: kube::Client,
+        driver_name: DriverName,
+        scope: PublicationScope,
+        resource_pool: impl ResourcePool + 'static,
+    ) -> Self {
         let (sender, publish_requests) = mpsc::channel(1);
         Self {
             client,
             driver_name,
-            node_name,
+            scope,
             resource_pool: Arc::new(resource_pool),
             poll_interval: DEFAULT_POLL_INTERVAL,
             retry_base_delay: DEFAULT_RETRY_BASE_DELAY,
@@ -358,7 +396,8 @@ impl ResourceSlicePublisher {
         let result = self.reconcile_slices(&mut pass).await;
         tracing::debug!(
             driver = self.driver_name.as_str(),
-            node = self.node_name.as_str(),
+            node = self.scope.node_name(),
+            writer = self.scope.writer(),
             created = pass.created,
             updated = pass.updated,
             deleted = pass.deleted,
@@ -371,24 +410,27 @@ impl ResourceSlicePublisher {
     }
 
     async fn reconcile_slices(&self, pass: &mut Reconciliation) -> Result<(), PublicationFailure> {
-        let owner = self.owner_reference().await?;
+        let template = self.scope.template(&self.client).await?;
         let resource_slices = self.client.resource_slices();
-        let lp = api::ListParams::default().fields(&format!(
-            "spec.driver={},spec.nodeName={}",
-            self.driver_name, self.node_name
-        ));
-        let existing = resource_slices.list(&lp).await?;
-        let mut existing = existing
-            .items
-            // A proxy or test server may ignore field selectors. Never let
-            // that turn an authoritative reconciliation into cross-node GC.
-            .into_iter()
-            .filter(|slice| {
-                slice.spec.driver == self.driver_name.as_str()
-                    && slice.spec.node_name.as_deref() == Some(self.node_name.as_str())
-            })
-            .filter_map(|slice| slice.metadata().name.clone().map(|name| (name, slice)))
-            .collect::<BTreeMap<_, _>>();
+        let lp = self.scope.list_params(&self.driver_name);
+        let listed = resource_slices.list(&lp).await?;
+        let mut existing = BTreeMap::new();
+        for slice in listed.items {
+            let Some(name) = slice.metadata.name.clone() else {
+                continue;
+            };
+            // A proxy can ignore field selectors. Foreign objects can block
+            // publication but must never enter the set eligible for cleanup.
+            let same_driver = slice.spec.driver == self.driver_name.as_str();
+            if same_driver && self.scope.owns(&slice) {
+                existing.insert(name, slice);
+            } else if matches!(self.scope, PublicationScope::Cluster { .. }) {
+                pass.conflicting_names.insert(name);
+                if same_driver {
+                    pass.foreign_pools.insert(slice.spec.pool.name);
+                }
+            }
+        }
 
         let mut failure = None;
         let snapshot = self.resource_pool.snapshot().await;
@@ -399,7 +441,7 @@ impl ResourceSlicePublisher {
             if let Err(error) = self
                 .reconcile_pool(
                     &resource_slices,
-                    &owner,
+                    &template,
                     &mut existing,
                     &pool_name,
                     inventory,
@@ -432,18 +474,6 @@ impl ResourceSlicePublisher {
         failure.map_or(Ok(()), Err)
     }
 
-    async fn owner_reference(&self) -> kube::Result<metav1::OwnerReference> {
-        let node = self.client.nodes().get(&self.node_name).await?;
-        node.controller_owner_ref(&()).ok_or_else(|| {
-            std::hint::cold_path();
-            kube::Error::Api(
-                kube::core::Status::failure("node object is missing a UID", "Invalid")
-                    .with_code(422)
-                    .boxed(),
-            )
-        })
-    }
-
     fn validate_device_keys(&self, pool_name: &PoolName, device: &PoolDevice) -> kube::Result<()> {
         let attributes = device.attributes.keys().map(|key| ("attribute", key));
         let capacities = device.capacity.keys().map(|key| ("capacity", key));
@@ -467,12 +497,18 @@ impl ResourceSlicePublisher {
     async fn reconcile_pool(
         &self,
         api: &api::Api<resourcev1::ResourceSlice>,
-        owner: &metav1::OwnerReference,
+        template: &resourcev1::ResourceSlice,
         existing: &mut BTreeMap<String, resourcev1::ResourceSlice>,
         pool_name: &PoolName,
         inventory: PoolInventory,
         pass: &mut Reconciliation,
     ) -> kube::Result<()> {
+        if pass.foreign_pools.contains(pool_name.as_str()) {
+            return Err(invalid_pool_error(
+                pool_name,
+                "belongs to another publisher",
+            ));
+        }
         let counters = counter_sets_to_wire(inventory.shared_counters, pool_name)?;
         let wire_devices = inventory
             .devices
@@ -527,7 +563,9 @@ impl ResourceSlicePublisher {
         let slice_count = i64::try_from(chunks.len())
             .map_err(|_| invalid_pool_error(pool_name, "requires too many ResourceSlices"))?;
         let mut desired = Vec::with_capacity(chunks.len());
-        let names = slice_names(&self.driver_name, &self.node_name, pool_name, chunks.len());
+        let names = self
+            .scope
+            .slice_names(&self.driver_name, pool_name, chunks.len());
         for (name, (devices, shared_counters)) in names.zip(chunks) {
             let pool = resourcev1::ResourcePool {
                 generation: 0,
@@ -537,25 +575,24 @@ impl ResourceSlicePublisher {
             let slice = resourcev1::ResourceSlice {
                 metadata: metav1::ObjectMeta {
                     name: Some(name.clone()),
-                    owner_references: Some(vec![owner.clone()]),
-                    ..default()
+                    ..template.metadata.clone()
                 },
                 spec: resourcev1::ResourceSliceSpec {
                     driver: self.driver_name.to_string(),
-                    node_name: Some(self.node_name.to_string()),
                     pool,
                     devices,
                     shared_counters,
-                    ..default()
+                    ..template.spec.clone()
                 },
             };
             desired.push((name, slice));
         }
         let mut has_conflict = false;
         for (name, _) in &desired {
-            if existing
-                .get(name)
-                .is_some_and(|slice| slice.spec.pool.name != pool_name.as_str())
+            if pass.conflicting_names.contains(name)
+                || existing
+                    .get(name)
+                    .is_some_and(|slice| slice.spec.pool.name != pool_name.as_str())
             {
                 has_conflict = true;
                 pass.conflicting_names.insert(name.clone());
@@ -582,7 +619,8 @@ impl ResourceSlicePublisher {
                 {
                     continue;
                 }
-                prepare_replacement(&mut desired, current.metadata);
+                self.scope
+                    .prepare_replacement(&mut desired, current.metadata)?;
                 let stored = api.replace(&name, &pp, &desired).await?;
                 pass.updated += 1;
                 stored
@@ -591,6 +629,7 @@ impl ResourceSlicePublisher {
                 pass.created += 1;
                 stored
             };
+            self.scope.verify_stored_owner(pool_name, &name, &stored)?;
             if let Some(dropped) = DroppedFields::detect(name, desired.spec, stored) {
                 let error = dropped.error(pool_name);
                 self.dropped_fields
@@ -672,15 +711,13 @@ async fn delete_stale_slice(
     Ok(())
 }
 
-fn prepare_replacement(slice: &mut resourcev1::ResourceSlice, mut metadata: metav1::ObjectMeta) {
-    metadata.owner_references = slice.metadata.owner_references.take();
-    slice.metadata = metadata;
+fn invalid_pool_error(pool_name: &str, reason: &str) -> kube::Error {
+    invalid_publication(&format!("ResourcePool {pool_name} {reason}"))
 }
 
-fn invalid_pool_error(pool_name: &str, reason: &str) -> kube::Error {
-    let message = format!("ResourcePool {pool_name} {reason}");
+fn invalid_publication(message: &str) -> kube::Error {
     kube::Error::Api(
-        kube::core::Status::failure(&message, "Invalid")
+        kube::core::Status::failure(message, "Invalid")
             .with_code(422)
             .boxed(),
     )

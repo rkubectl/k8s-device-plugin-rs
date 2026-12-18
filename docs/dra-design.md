@@ -233,9 +233,13 @@ container runtimes cache CDI specs and won't reliably reload a reused ID.
   The backend owns schema validation and precedence. See the
   [driver guide](../dra/README.md#opaque-device-configuration) for matching rules
   and [the live fixture](../dra/README.md#opaque-configuration-smoke).
-- **`ResourceSlicePublisher`** — lists the local driver's current slices,
-  derives the complete desired inventory from `ResourcePool::snapshot()`, and
-  reconciles it authoritatively. Pools are split at 128 devices per slice;
+- **`ResourceSlicePublisher`** reconciles the complete `ResourcePool::snapshot()`.
+  Node plugins own inventory by driver and Node. The standalone
+  [cluster publisher](../dra/README.md#cluster-wide-publication) lists by
+  driver and checks its stable writer annotation and ownership locally.
+  Access can cover all nodes or one selector and stays independent of
+  ownership. This path has offline mock coverage only.
+  Pools are split at 128 devices per slice;
   all slices for a changed pool receive one new generation and the same total
   count. An explicitly empty pool has one slice with both devices and shared
   counters omitted. Omitting the pool removes its slices. Desired slices are

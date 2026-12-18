@@ -94,7 +94,8 @@ impl ResourceSlicePublisher {
             }
             failure.checked = Instant::now();
             let mut probe = wanted.clone();
-            prepare_replacement(&mut probe, current.metadata.clone());
+            self.scope
+                .prepare_replacement(&mut probe, current.metadata.clone())?;
             probe.spec.pool.generation = generation;
             (failure.name.clone(), probe)
         };
@@ -106,6 +107,7 @@ impl ResourceSlicePublisher {
             ..default()
         };
         let result = api.replace(&name, &params, &probe).await?;
+        self.scope.verify_stored_owner(pool, &name, &result)?;
         if let Some(dropped) = DroppedFields::detect(name, probe.spec, result) {
             return Err(dropped.error(pool));
         }
@@ -119,6 +121,12 @@ fn changed_fields(
     stored: &resourcev1::ResourceSliceSpec,
 ) -> String {
     let mut fields = BTreeSet::new();
+    if desired.node_selector != stored.node_selector {
+        fields.insert("spec.nodeSelector");
+    }
+    if desired.all_nodes != stored.all_nodes {
+        fields.insert("spec.allNodes");
+    }
     if desired.shared_counters != stored.shared_counters {
         fields.insert("spec.sharedCounters");
     }

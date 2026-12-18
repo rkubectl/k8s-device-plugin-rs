@@ -68,6 +68,7 @@ pub use pool_status::PoolStatusError;
 pub use pool_status::PoolStatusQuery;
 pub use registration::DraRegistrationServer;
 pub use resource_health::DraResourceHealthService;
+pub use resourceslice::ClusterAccess;
 pub use resourceslice::ResourceSlicePublishTrigger;
 pub use resourceslice::ResourceSlicePublisher;
 pub use service::DraPluginService;
