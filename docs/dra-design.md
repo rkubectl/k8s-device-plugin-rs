@@ -238,7 +238,7 @@ container runtimes cache CDI specs and won't reliably reload a reused ID.
   [cluster publisher](../dra/README.md#cluster-wide-publication) lists by
   driver and checks its stable writer annotation and ownership locally.
   Access can cover all nodes or one selector and stays independent of
-  ownership. This path has offline mock coverage only.
+  ownership. See the [two-worker scheduling test](#shared-fabric-slot-on-kubernetes-1370).
   Pools are split at 128 devices per slice;
   all slices for a changed pool receive one new generation and the same total
   count. An explicitly empty pool has one slice with both devices and shared
@@ -400,6 +400,36 @@ target kubelet's seamless-upgrade behavior must be demonstrated with the real
 driver before allowing a surge rollout.
 
 ## Cluster validation
+
+### Shared fabric slot on Kubernetes 1.37.0
+
+On 2026-12-18 a standalone publisher built from `87def02` advertised one
+exclusive `island-a/slot-0` through `ResourceSlicePublisher::for_cluster`.
+The disposable native arm64 cluster used two workers, a separate kubeconfig
+and no shared image store. A second publication left the ResourceSlice UID,
+resourceVersion and contents unchanged.
+
+1. Only worker 1 matched `fabric.example.com/island=a`. Two Pods referenced
+   the same named ResourceClaim and targeted different workers through
+   hostname selectors. The scheduler bound A and reported the claim
+   unavailable on B's worker.
+2. Adding the island label to worker 2 let the original B bind. The claim's
+   allocation stayed unchanged and `reservedFor` contained both Pod UIDs.
+3. A third Pod targeting worker 1 with a separate claim could not allocate
+   the slot. After both consumers were deleted, the same waiting Pod bound
+   with the same slot. The original claim still existed with its allocation
+   cleared. A fabric controller must account for reassignment before claim
+   deletion and guard against stale teardown.
+
+This proved placement and exclusion. All three scheduled Pods failed node
+preparation as expected because the fake driver had no registered kubelet
+plugin. The test did not exercise connectivity, hardware isolation or
+Kubernetes 1.38 plugin-free startup. After removing the consumers and claims,
+the publisher withdrew its slice. Fixture and profile removal left the
+original inventories and host configuration unchanged.
+See [recorded assertions and events](validation/9rsd-2026-12-18.json).
+
+### Node-local widget validation
 
 The Phase 1 fixture was validated on single-node Kubernetes **v1.36.1** and
 **v1.37.0 linux/arm64** clusters, with the default kubelet configuration (no

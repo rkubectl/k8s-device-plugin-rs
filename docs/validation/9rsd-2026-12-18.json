@@ -1,0 +1,123 @@
+{
+  "task": "k8s-device-plugin-rs-9rsd",
+  "date": "2026-12-18",
+  "source": "87def02eb16cb48161b9f9f630393c6bd861032a",
+  "scope": "Scheduling only. One exclusive slot, two consumers of a named claim, one independent claim.",
+  "profile": "dra-fab-p8o8km4z",
+  "helper": "1.8.0-k8s-versioned (7b8465d)",
+  "server": "v1.37.0",
+  "client": "v1.38.0",
+  "image": "docker.io/kindest/node@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5",
+  "architecture": "arm64",
+  "rosetta": false,
+  "sharedImageStore": false,
+  "publication": {
+    "uid": "2974fa5b-ac4c-4971-a045-e9d8595ede1b",
+    "resourceVersion": "660",
+    "unchangedOnReplay": true,
+    "spec": {
+      "devices": [
+        {
+          "name": "slot-0"
+        }
+      ],
+      "driver": "dra-fab-p8o8km4z.example.com",
+      "nodeSelector": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "fabric.example.com/island",
+                "operator": "In",
+                "values": [
+                  "a"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "pool": {
+        "generation": 1,
+        "name": "island-a",
+        "resourceSliceCount": 1
+      }
+    }
+  },
+  "shared": {
+    "uid": "385b6c88-ebe7-42eb-a9f8-4b98b75a2693",
+    "allocation": {
+      "allocationTimestamp": "2026-12-18T08:51:39Z",
+      "devices": {
+        "results": [
+          {
+            "device": "slot-0",
+            "driver": "dra-fab-p8o8km4z.example.com",
+            "pool": "island-a",
+            "request": "fabric"
+          }
+        ]
+      },
+      "nodeSelector": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "fabric.example.com/island",
+                "operator": "In",
+                "values": [
+                  "a"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "consumers": [
+      {
+        "pod": "a",
+        "uid": "2688ca21-a74b-478c-aadd-1a8ce0eb3be1",
+        "worker": "dra-fab-p8o8km4z-worker-1",
+        "scheduled": "2026-12-18T08:51:39Z"
+      },
+      {
+        "pod": "b",
+        "uid": "ab356821-5f2b-4cb0-9b98-1d4b9ac8c5bf",
+        "worker": "dra-fab-p8o8km4z-worker-2",
+        "scheduled": "2026-12-18T08:52:09Z"
+      }
+    ],
+    "bBeforeLabel": "0/3 nodes are available: 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint(s), 1 resourceclaim not available on the node. preemption: 0/3 nodes are available: 3 Preemption is not helpful for scheduling."
+  },
+  "contention": {
+    "claimUID": "22502e21-97ac-44c2-a643-9cee00881548",
+    "podUID": "4a96af2c-d98d-456f-b178-d482ae87f3a6",
+    "rejected": "2026-12-18T08:52:09Z",
+    "reason": "0/3 nodes are available: 1 cannot allocate all claims, 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint(s). preemption: 0/3 nodes are available: 3 Preemption is not helpful for scheduling.",
+    "allocatedWhileOccupied": false,
+    "afterBothPodsDeleted": {
+      "originalClaimStillPresent": true,
+      "originalClaimAllocated": false,
+      "worker": "dra-fab-p8o8km4z-worker-1",
+      "scheduled": "2026-12-18T08:52:33Z",
+      "sameSlot": true
+    }
+  },
+  "startup": {
+    "result": "FailedPrepareDynamicResources on all three scheduled Pods",
+    "reason": "Failed to prepare dynamic resources: prepare dynamic resources: DRA driver dra-fab-p8o8km4z.example.com is not registered",
+    "pluginFree138": "unrun"
+  },
+  "cleanup": {
+    "fixtureRemoved": true,
+    "profileRemoved": true,
+    "unchangedInventoryCounts": {
+      "profiles": 14,
+      "nodes": 8,
+      "containers": 1
+    },
+    "unchangedHostConfigAndContext": true,
+    "unchangedRuntimePropertiesAndBundledPlugin": true
+  }
+}
