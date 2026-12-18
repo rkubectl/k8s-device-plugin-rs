@@ -1,0 +1,166 @@
+{
+  "task": "k8s-device-plugin-rs-5gmb",
+  "date": "2026-12-18",
+  "source": "c71a39f2f87d67947beaac16110924bd864d4583",
+  "scope": "Simulated fabric identity and kubelet CDI attachment on two workers. No hardware or network traffic.",
+  "server": "v1.37.0",
+  "profile": "dra-fab-m31miixc",
+  "helper": "1.8.0-k8s-versioned (7b8465d)",
+  "nodeImage": "docker.io/kindest/node@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5",
+  "architecture": "arm64",
+  "rosetta": false,
+  "sharedImageStore": false,
+  "build": {
+    "compiler": "rustc 1.98.1",
+    "target": "aarch64-unknown-linux-gnu",
+    "profile": "dev, stripped, offline, locked, schema 1.37",
+    "driverManifest": "sha256:43baa1355c3e087c480eafa3ec7dd70dcf8c134c4e23ae96dc6f8257a93ed406",
+    "driverConfig": "sha256:7f9961d6c5e7a604bc74f9229b025ab23cb4e11de8f1acb66e2fe4185adc0732",
+    "participantImage": "docker.io/library/busybox@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028",
+    "dockerfileTested": false
+  },
+  "publication": {
+    "sliceUID": "d0c595ec-fd70-4d73-8e69-c2672dd19966",
+    "spec": {
+      "devices": [
+        {
+          "bindingConditions": [
+            "fabric.example.com/Ready"
+          ],
+          "bindingFailureConditions": [
+            "fabric.example.com/Failed"
+          ],
+          "name": "slot-0"
+        }
+      ],
+      "driver": "fabric.example.com",
+      "nodeSelector": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "fabric.example.com/island",
+                "operator": "In",
+                "values": [
+                  "a"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "pool": {
+        "generation": 1,
+        "name": "island-a",
+        "resourceSliceCount": 1
+      }
+    }
+  },
+  "shared": {
+    "allocated": "2026-12-18T13:17:34Z",
+    "claimUID": "d1147658-1dda-4541-809c-c2fac74635d1",
+    "deviceStatus": {
+      "conditions": [
+        {
+          "lastTransitionTime": "2026-12-18T13:17:37Z",
+          "message": "Simulated fabric is ready for node attachment",
+          "reason": "SimulatedFabricCreated",
+          "status": "True",
+          "type": "fabric.example.com/Ready"
+        },
+        {
+          "lastTransitionTime": "2026-12-18T13:17:37Z",
+          "message": "Simulated fabric is ready for node attachment",
+          "reason": "SimulatedFabricCreated",
+          "status": "False",
+          "type": "fabric.example.com/Failed"
+        }
+      ],
+      "data": {
+        "fabricID": "d1147658-1dda-4541-809c-c2fac74635d1"
+      },
+      "device": "slot-0",
+      "driver": "fabric.example.com",
+      "pool": "island-a"
+    },
+    "consumers": [
+      {
+        "podUID": "daf924bf-410e-4d07-ac69-976997b8701c",
+        "node": "dra-fab-m31miixc-worker-2",
+        "bindingConditionsPending": "2026-12-18T13:17:34Z",
+        "scheduled": "2026-12-18T13:17:39Z",
+        "mountedUID": "d1147658-1dda-4541-809c-c2fac74635d1"
+      },
+      {
+        "podUID": "ad7e4384-8b9d-499d-bd0d-394713cae521",
+        "node": "dra-fab-m31miixc-worker-1",
+        "bindingConditionsPending": "2026-12-18T13:17:34Z",
+        "scheduled": "2026-12-18T13:17:39Z",
+        "mountedUID": "d1147658-1dda-4541-809c-c2fac74635d1"
+      }
+    ]
+  },
+  "restart": {
+    "replacedControllerAndBothNodePods": true,
+    "preservedParticipantUIDs": true,
+    "unchangedClaimResourceVersion": "916",
+    "unchangedSliceResourceVersion": "752",
+    "unchangedCDIAndJournalHashes": true
+  },
+  "contention": {
+    "rejection": "0/3 nodes are available: 1 node(s) had untolerated taint(s), 2 cannot allocate all claims. preemption: 0/3 nodes are available: 3 Preemption is not helpful for scheduling.",
+    "blockedAt": "2026-12-18T13:19:22Z",
+    "survivingPodUID": "ad7e4384-8b9d-499d-bd0d-394713cae521",
+    "onlySurvivorAttached": true
+  },
+  "reassignment": {
+    "originalClaimStillExists": true,
+    "originalAllocationCleared": true,
+    "originalDeviceStatusCleared": true,
+    "claimUID": "352c395e-b4f7-4eaf-bf20-35a0e43bf446",
+    "deviceStatus": {
+      "conditions": [
+        {
+          "lastTransitionTime": "2026-12-18T13:20:42Z",
+          "message": "Simulated fabric is ready for node attachment",
+          "reason": "SimulatedFabricCreated",
+          "status": "True",
+          "type": "fabric.example.com/Ready"
+        },
+        {
+          "lastTransitionTime": "2026-12-18T13:20:42Z",
+          "message": "Simulated fabric is ready for node attachment",
+          "reason": "SimulatedFabricCreated",
+          "status": "False",
+          "type": "fabric.example.com/Failed"
+        }
+      ],
+      "data": {
+        "fabricID": "352c395e-b4f7-4eaf-bf20-35a0e43bf446"
+      },
+      "device": "slot-0",
+      "driver": "fabric.example.com",
+      "pool": "island-a"
+    },
+    "unchangedWaitingPod": {
+      "podUID": "5987900e-e1cc-4dc9-a1a9-6987b2680194",
+      "node": "dra-fab-m31miixc-worker-1",
+      "bindingConditionsPending": "2026-12-18T13:20:41Z",
+      "scheduled": "2026-12-18T13:20:46Z",
+      "mountedUID": "352c395e-b4f7-4eaf-bf20-35a0e43bf446"
+    },
+    "replacementSurvivedOriginalClaimDeletion": true
+  },
+  "retirement": {
+    "refusedWhileOccupied": true,
+    "bothWorkersDetached": true,
+    "withdrawalAccount": "controller",
+    "withdrawalPhase": "Succeeded",
+    "remainingSlices": 0,
+    "fixtureAndProfileRemoved": true,
+    "privateKubeconfigRemoved": true,
+    "unchangedProfiles": 14,
+    "unchangedNodes": 8,
+    "unchangedImagesAndHostSettings": true
+  }
+}

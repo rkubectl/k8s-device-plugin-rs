@@ -45,8 +45,18 @@ K8S_OPENAPI_ENABLED_VERSION=1.37 cargo test --locked -p k8s-device-plugin-dra --
 The tests exercise the publisher, controller status patches, prepare and
 unprepare handlers and independent temporary CDI stores with a mock API.
 They cover conflicts, restart, stale detach, invalid readiness and refusal
-to withdraw with outstanding claims. Live kubelet startup with this example
-remains unverified.
+to withdraw with outstanding claims.
+
+## Live validation
+
+On Kubernetes v1.37.0 arm64, two Pods on different workers reached Ready
+and read the same fabric ID. Both kept their attachments across controller
+and node plugin restarts. A waiting claim acquired the slot with its own
+ID after the last original consumer exited. See the
+[test sequence and limits](../../../docs/dra-design.md#shared-fabric-attachment-on-kubernetes-1370)
+and [recorded results](../../../docs/validation/5gmb-2026-12-18.json).
+The run used a native GNU build. The Dockerfile below uses musl and was
+outside this run.
 
 ## Disposable cluster walkthrough
 

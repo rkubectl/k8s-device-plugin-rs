@@ -429,12 +429,37 @@ the publisher withdrew its slice. Fixture and profile removal left the
 original inventories and host configuration unchanged.
 See [recorded assertions and events](validation/9rsd-2026-12-18.json).
 
-The [shared fabric example](../dra/examples/shared_fabric/README.md)
-extends this scenario with a controller and a node service. It uses the
-claim UID as a simulated fabric ID and stores readiness in device status.
-The API server removes status on deallocation. Each worker removes only
-its own UID-scoped metadata. Offline service tests cover restart and late
-unprepare after reassignment. The live run above used the publisher alone.
+### Shared fabric attachment on Kubernetes 1.37.0
+
+On 2026-12-18 the [shared fabric example](../dra/examples/shared_fabric/README.md)
+from `c71a39f` passed a separate two-worker run with a controller, registered
+node plugins and the checked-in RBAC. Both workers used the same OCI image
+imported directly into their private containerd stores. The offline build
+used locked dependencies, Rust 1.98.1 and native arm64 Linux GNU binaries.
+This run did not validate the musl Dockerfile, physical card programming,
+network connectivity, isolation or plugin-free startup.
+
+1. After publication, scale the controller to zero and wait for its Pod
+   to exit. Submit the workload. Kubernetes reserved the slot for both Pods
+   and reported `BindingConditionsPending` on both. Restoring the controller
+   set the readiness condition. Both Pods reached Ready on distinct workers
+   and read the claim UID from their CDI mounts.
+2. Restart the controller Deployment and node DaemonSet. All three driver
+   Pods were replaced. Participant UIDs, claim and slice resource versions,
+   and both workers' CDI and journal hashes stayed unchanged. The controller
+   refused an explicit withdrawal while the claim existed.
+3. Create another claim and a single consumer without anti-affinity.
+   Allocation failed on both workers. Scale the original Deployment to one.
+   Only the departing worker removed its files. The remaining Pod could
+   still read its ID, and the competing claim stayed unallocated.
+4. Scale to zero. The same waiting Pod reached Ready with a new ID on the
+   same slot. The old claim still existed with allocation and device status
+   cleared. Deleting it left the replacement's claim, mount and files intact.
+5. Drain the replacement, remove the claims and class, then stop the
+   controller. A one-shot Pod running `withdraw` under the controller
+   service account removed the slice. Both workers had removed their
+   attachments. The initial host inventory and configuration matched after
+   cleanup. See [recorded evidence](validation/5gmb-2026-12-18.json).
 
 ### Node-local widget validation
 
