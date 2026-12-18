@@ -5,18 +5,16 @@ use super::*;
 /// Typed API factories that centralize Kubernetes resource scope selection.
 pub trait KubeClientExt {
     fn nodes(&self) -> api::Api<corev1::Node>;
-    fn resource_claims(&self, claim: &ClaimRef) -> api::Api<resourcev1::ResourceClaim>;
-    /// Lists or watches claims before a controller knows their names or UIDs.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "centralized KubeClientExt factory"
-    )]
-    fn resource_claims_in(&self, namespace: &str) -> api::Api<resourcev1::ResourceClaim>
+
+    /// Selects one namespace with a `&ClaimRef`, `&str` or `Some(namespace)`.
+    /// Pass `None` to list or watch claims across all namespaces.
+    fn resource_claims<'a>(
+        &self,
+        namespace: impl Into<Option<&'a str>>,
+    ) -> api::Api<resourcev1::ResourceClaim>
     where
-        Self: Clone + Into<kube::Client>,
-    {
-        api::Api::namespaced(self.clone().into(), namespace)
-    }
+        Self: Sized;
+
     fn resource_slices(&self) -> api::Api<resourcev1::ResourceSlice>;
     fn resource_pool_status_requests(
         &self,
@@ -32,8 +30,14 @@ impl KubeClientExt for kube::Client {
         api::Api::all(self.clone())
     }
 
-    fn resource_claims(&self, claim: &ClaimRef) -> api::Api<resourcev1::ResourceClaim> {
-        self.resource_claims_in(&claim.namespace)
+    fn resource_claims<'a>(
+        &self,
+        namespace: impl Into<Option<&'a str>>,
+    ) -> api::Api<resourcev1::ResourceClaim> {
+        match namespace.into() {
+            Some(namespace) => api::Api::namespaced(self.clone(), namespace),
+            None => api::Api::all(self.clone()),
+        }
     }
 
     fn resource_slices(&self) -> api::Api<resourcev1::ResourceSlice> {
@@ -141,7 +145,34 @@ impl TimeExt for metav1::Time {
 
 #[cfg(test)]
 mod tests {
+    use k8s_device_plugin_test::kube_mock::mock_kube_client;
+
     use super::*;
+
+    #[tokio::test]
+    async fn resource_claims_selects_namespace_or_all_namespaces() {
+        let (client, _handle) = mock_kube_client();
+        let claim = ClaimRef {
+            namespace: "workload".into(),
+            name: "shared".into(),
+            uid: "claim-uid".into(),
+        };
+
+        assert_eq!(
+            client.resource_claims(None).resource_url(),
+            "/apis/resource.k8s.io/v1/resourceclaims"
+        );
+        for (api, namespace) in [
+            (client.resource_claims("default"), "default"),
+            (client.resource_claims(Some("namespace")), "namespace"),
+            (client.resource_claims(&claim), "workload"),
+        ] {
+            assert_eq!(
+                api.resource_url(),
+                format!("/apis/resource.k8s.io/v1/namespaces/{namespace}/resourceclaims")
+            );
+        }
+    }
 
     #[test]
     fn time_from_second_preserves_wire_format_and_rejects_out_of_range_values() {

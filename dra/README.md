@@ -191,6 +191,17 @@ It still reports the error and keeps initial readiness pending. A retryable
 failure in any pool or during cleanup takes precedence and triggers exponential
 backoff. A cycle without retryable failures resets the delay.
 
+With `KubeClientExt` in scope, `client.resource_claims(&claim_ref)`,
+`client.resource_claims("default")` and `client.resource_claims(Some(namespace))`
+return a namespaced API handle. Use `client.resource_claims(None)` for
+cross-namespace lists or watches with the corresponding cluster-wide RBAC.
+Passing a claim reference selects only its namespace. The resolver checks
+the claim UID separately.
+
+Custom `KubeClientExt` implementations must adopt the generic
+`resource_claims<'a>` signature. Its `Self: Sized` bound keeps the trait
+usable as `dyn KubeClientExt`, but this method requires a concrete receiver.
+
 `ClaimResolver::new(client, driver_name)` exposes only that driver's allocations
 to the preparer. Allocation request references retain `/subrequest` suffixes;
 prepared responses normalize them to deduplicated top-level request names for

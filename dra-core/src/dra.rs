@@ -111,6 +111,14 @@ pub struct ClaimRef {
     pub name: String,
 }
 
+/// Borrow the claim's namespace for a scoped API handle. A claim reference
+/// always selects one namespace, never the all-namespaces scope.
+impl<'a> From<&'a ClaimRef> for Option<&'a str> {
+    fn from(claim: &'a ClaimRef) -> Self {
+        Some(&claim.namespace)
+    }
+}
+
 /// One device the scheduler allocated to a claim, as recorded in
 /// `ResourceClaim.status.allocation.devices`.
 #[derive(Clone, PartialEq)]

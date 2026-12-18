@@ -146,7 +146,7 @@ fn instance(uid: &str) -> json::Value {
 
 async fn claims(client: &kube::Client) -> io::Result<Vec<resourcev1::ResourceClaim>> {
     let listed = client
-        .resource_claims_in(NAMESPACE)
+        .resource_claims(NAMESPACE)
         .list(&default())
         .await
         .map_err(io::Error::other)?;
