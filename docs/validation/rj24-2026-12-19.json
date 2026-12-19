@@ -1,0 +1,87 @@
+{
+  "task": "k8s-device-plugin-rs-rj24",
+  "date": "2026-12-19",
+  "runner": "dra/hack/validate-shared-fabric.py",
+  "scope": "Simulated shared fabric with fenced backend ownership and node-local CDI. No physical fabric or traffic isolation.",
+  "environment": {
+    "helper": "1.8.0-k8s-versioned (7b8465d)",
+    "architecture": "arm64",
+    "rosetta": false,
+    "sharedImageStore": false,
+    "kubectl": "v1.38.0"
+  },
+  "build": {
+    "commit": "09ae09aeebda2695ac3d2fdc2410149f6e34d3d9",
+    "kubeletSubmodule": "98912ce841e56c346b0e9a086eee5ee6c2764832",
+    "schema": "1.37",
+    "k8sOpenapi": "0.29.0",
+    "rustc": "1.98.1",
+    "target": "aarch64-unknown-linux-gnu",
+    "profile": "dev, stripped, offline, locked",
+    "dockerfileTested": false,
+    "archiveSha256": "3af28c1c49f63c5794816486b07a9587ac24009cb503635e8756d8a29caac03e",
+    "driverManifest": "sha256:964fce271f44b0d06bffca136f9153fddd9138bc19e520c32a702e8eccec48e4",
+    "driverConfig": "sha256:5e45e8510cbecfeb15690d0568ba34297d67c2bed8701a20bbe5a93fe1d98f01"
+  },
+  "runs": [
+    {
+      "profile": "dra-fab-19881d0509",
+      "version": "v1.37.0",
+      "image": "sha256:5e45e8510cbecfeb15690d0568ba34297d67c2bed8701a20bbe5a93fe1d98f01",
+      "slice": "f0fa01c6-5257-4038-9212-7cd6a0645345",
+      "shared": "d2aa72b6-66a0-43ea-b46c-e9e261751bf5",
+      "participants": {
+        "dra-fab-19881d0509-worker-1": "a84ee314-0628-4b1a-adf9-a91fd61c93b8",
+        "dra-fab-19881d0509-worker-2": "12783bce-b8b3-429b-b5d8-552dfa5bd94f"
+      },
+      "survivor": {
+        "dra-fab-19881d0509-worker-1": "a84ee314-0628-4b1a-adf9-a91fd61c93b8"
+      },
+      "waiting": "3f9661f6-79e8-48e9-a706-90ba0de7089a",
+      "replacement": {
+        "dra-fab-19881d0509-worker-2": "67efdf1b-d589-472c-afb2-f301c1a13a9f"
+      },
+      "epochs": [
+        "aaaa0058-5b94-4d92-ba77-b99ffa5f6fd8:1",
+        "aaaa0058-5b94-4d92-ba77-b99ffa5f6fd8:2",
+        "aaaa0058-5b94-4d92-ba77-b99ffa5f6fd8:3"
+      ],
+      "initialParticipants": {
+        "dra-fab-19881d0509-worker-2": "2e2d18cc-c0aa-4326-a7a3-eaafc9993ab8",
+        "dra-fab-19881d0509-worker-1": "1c95852e-a508-471e-97cb-cbc054b640ae"
+      },
+      "remainingSlices": 0,
+      "nodeImage": "docker.io/kindest/node@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5"
+    }
+  ],
+  "verified": [
+    "Controller and both node plugins used the imported config digest before and after restart",
+    "ConfigMap access restricted to fabric-slot with get and update for controller and get for node",
+    "BindingConditionsPending preceded Scheduled for all five Pods",
+    "Two workers mounted the same claim identity and retained attachments through restart",
+    "Same UID reacquired epoch 2 after offline release and a stale epoch 1 release returned Conflict",
+    "Competitor waited for the last detach, acquired epoch 3 and survived late deletion of the original claim",
+    "Withdrawal recovered the idle backend at counter 3 with zero remaining slices"
+  ],
+  "optionalNodeOperations": {
+    "probe": "kubectl create --dry-run=server --validate=strict on an independent resource.k8s.io/v1 ResourceSlice",
+    "requested": [
+      "*"
+    ],
+    "fieldReturned": false,
+    "controllerOnlyRun": false
+  },
+  "forwardCompatibility": {
+    "version": "v1.38.0",
+    "status": "deferred",
+    "reason": "Docker Hub returned zero kindest/node tags matching v1.38. Native helper qualification pending.",
+    "task": "k8s-device-plugin-rs-wtd6"
+  },
+  "cleanup": {
+    "temporaryProfileAndKubeconfigRemoved": true,
+    "unchangedSavedProfiles": 14,
+    "unchangedSavedNodes": 8,
+    "builder": "remained stopped",
+    "unchangedMachinesContextConfigImagesPropertiesAndBundledPlugin": true
+  }
+}

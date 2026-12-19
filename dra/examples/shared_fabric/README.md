@@ -94,6 +94,22 @@ with `python3 dra/hack/test-validate-shared-fabric.py`.
 
 ## Live validation
 
+The [1.37 schema baseline](../../../docs/validation/rj24-2026-12-19.json)
+uses the fenced driver from `09ae09a` with `k8s-openapi` 0.29.0 on two
+Kubernetes v1.37.0 workers. For a forward-compatibility run, verify the
+saved OCI archive before import and compare the runner's `image` with
+`build.driverConfig` afterward. A rebuild requires a fresh baseline.
+
+```sh
+record=docs/validation/rj24-2026-12-19.json
+printf '%s  %s\n' "$(jq -r .build.archiveSha256 "$record")" "${ARCHIVE:?}" | shasum -a 256 -c -
+```
+
+As of 2026-12-19, [kindest/node](https://hub.docker.com/r/kindest/node/tags?name=v1.38)
+had no v1.38 tag. The v1.38.0 run awaits an official arm64 image and
+qualification of its digest with the native helper. Keep the 1.37-built
+driver and CDI workload unchanged for that run.
+
 The [fencing runs on Kubernetes v1.36.4 and v1.37.0](../../../docs/validation/koi7-2026-12-18.json)
 used the same arm64 GNU image built with the 1.36 schema. The v1.38.0
 `kubectl` client exceeded the supported one-minor skew for v1.36.4.
@@ -112,6 +128,22 @@ The waiting Pod acquired the slot with a new ID after the last original
 consumer exited, while the old claim still existed. See the
 [original v1.37.0 test sequence](../../../docs/dra-design.md#shared-fabric-attachment-on-kubernetes-1370)
 and [its results](../../../docs/validation/5gmb-2026-12-18.json).
+
+### Controller-only follow-up
+
+The 1.37 bindings expose `skipNodeOperations` on both the slice and the
+allocation result. The default v1.37.0 API server accepted a separate
+dry-run slice but dropped `skipNodeOperations: ["*"]`.
+[DRAOptionalNodeOperations](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/features/kube_features.go#L1545-L1548)
+defaults on in 1.38. The [kubelet checks each driver's allocated devices](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/cm/dra/claiminfo.go#L86-L138)
+before skipping an operation.
+
+Test this separately with a dedicated driver name, one independently
+published slice and no node plugin. Check worker support and confirm
+`["*"]` survives on the stored slice and the claim's allocation result.
+Require two Ready Pods on different workers sharing the named claim,
+then drain both and verify release. Use a workload that needs no local
+mount. The participants here read CDI metadata supplied by the plugin.
 
 ## Disposable cluster walkthrough
 
