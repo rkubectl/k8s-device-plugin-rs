@@ -10,6 +10,7 @@ trap 'exit 1' HUP INT TERM
 
 facade_path=$(printf '%s' "$repo_root/k8s-device-plugin" | jq -Rs .)
 dra_core_path=$(printf '%s' "$repo_root/dra-core" | jq -Rs .)
+controller_path=$(printf '%s' "$repo_root/dra-controller" | jq -Rs .)
 dra_path=$(printf '%s' "$repo_root/dra" | jq -Rs .)
 test_path=$(printf '%s' "$repo_root/test" | jq -Rs .)
 mkdir "$check_dir/src"
@@ -27,6 +28,7 @@ k8s-openapi = "0.29"
 kube = "5.0"
 k8s-device-plugin = { path = $facade_path }
 k8s-device-plugin-dra = { path = $dra_path }
+k8s-device-plugin-dra-controller = { path = $controller_path }
 k8s-device-plugin-dra-core = { path = $dra_core_path }
 k8s-device-plugin-test = { path = $test_path, features = ["dra"] }
 EOF
@@ -81,7 +83,7 @@ fn main() {
     let _ = std::mem::size_of::<k8s_device_plugin::DraResourceHealthService>();
     let _ = std::mem::size_of::<k8s_device_plugin_dra_core::ResourceHealthReport>();
     let _ = std::mem::size_of::<k8s_device_plugin_dra::DraResourceHealthService>();
-    let publisher = k8s_device_plugin::ClaimDeviceStatusPublisher::new(client, "example.com".parse().unwrap());
+    let publisher: k8s_device_plugin_dra_controller::ClaimDeviceStatusPublisher = k8s_device_plugin::ClaimDeviceStatusPublisher::new(client, "example.com".parse().unwrap());
     let _removal = publisher.remove(&claim, [k8s_device_plugin::ClaimDeviceStatusKey {
         pool_name: "pool".parse().unwrap(), device_name: "device".parse().unwrap(), share_id: None,
     }]);
@@ -101,11 +103,15 @@ done
 # Isolated graphs ensure the combined facade consumer above cannot hide a
 # missing direct dependency or a feature selected by another library.
 for schema in v1_36 v1_37; do
-    for mode in core runtime facade-dra; do
+    for mode in core controller runtime facade-dra; do
         case "$mode" in
             core)
                 dependency="k8s-device-plugin-dra-core = { path = $dra_core_path }"
                 source='let _ = std::mem::size_of::<k8s_device_plugin_dra_core::ResourceHealthReport>();'
+                ;;
+            controller)
+                dependency="k8s-device-plugin-dra-controller = { path = $controller_path }"
+                source='let _ = std::mem::size_of::<k8s_device_plugin_dra_controller::ResourceSlicePublisher>();'
                 ;;
             runtime)
                 dependency="k8s-device-plugin-dra = { path = $dra_path }
@@ -120,7 +126,7 @@ k8s-device-plugin-dra-core = { path = $dra_core_path }"
         case "$mode" in
             runtime) runtime_crate=k8s_device_plugin_dra; claim_crate=k8s_device_plugin_dra_core ;;
             facade-dra) runtime_crate=k8s_device_plugin; claim_crate=k8s_device_plugin ;;
-            core) runtime_crate= ;;
+            core|controller) runtime_crate= ;;
         esac
         if [ -n "$runtime_crate" ]; then
             source="$source async fn remove(p: &$runtime_crate::ClaimDeviceStatusPublisher, c: &$claim_crate::ClaimRef, k: $runtime_crate::ClaimDeviceStatusKey) -> Result<$runtime_crate::ClaimDeviceStatusPublishOutcome, $runtime_crate::ClaimDeviceStatusError> { p.remove(c, [k]).await } let _ = remove;"
@@ -143,6 +149,13 @@ $dependency
 MANIFEST
         printf 'fn main() { %s }\n' "$source" > src/main.rs
         cargo check
+        if [ "$mode" = controller ]; then
+            cargo tree --locked --edges normal,build --prefix none > controller.tree
+            if grep -E '^(tonic|k8s-device-plugin-(proto|dra)) v' controller.tree; then
+                echo "Controller pulled in the kubelet stack" >&2
+                exit 1
+            fi
+        fi
         printf '%s consumer passed with %s\n' "$mode" "$schema"
     done
 done

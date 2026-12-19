@@ -88,7 +88,7 @@ Only the controller changes claim status. Retain existing slice permissions.
    checks the list again before withdrawing inventory. Keep the backend
    available through withdrawal.
 
-The [status publisher](../../../dra/src/device_status.rs) currently rereads
+The [status publisher](../../../dra-controller/src/device_status.rs) currently rereads
 on conflict and can merge an earlier report into a later allocation of
 the same UID and slot. Use a single-attempt, revision-bound status write
 for this example. Preserve unrelated devices, conditions and network data,

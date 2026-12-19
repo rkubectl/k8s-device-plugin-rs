@@ -14,6 +14,8 @@ use tower::service_fn;
 
 use k8s_device_plugin_proto::v1beta1;
 
+#[cfg(feature = "capture")]
+pub mod capture;
 pub mod device_plugin;
 #[expect(
     clippy::expect_used,

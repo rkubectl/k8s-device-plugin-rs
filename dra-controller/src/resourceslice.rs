@@ -645,46 +645,42 @@ impl ResourceSlicePublisher {
     /// request from [`Self::publish_trigger`] after success or invalid inventory.
     /// Any retryable failure uses a bounded exponential delay.
     pub fn spawn(self) -> task::JoinHandle<()> {
-        self.spawn_with_initial_publication(None)
+        tokio::spawn(self.run(None))
     }
 
-    pub(crate) fn spawn_with_initial_publication(
-        mut self,
-        mut initial_publication: Option<Arc<AtomicBool>>,
-    ) -> task::JoinHandle<()> {
-        tokio::spawn(async move {
-            let mut failed_attempts = 0_u32;
-            loop {
-                match self.reconcile().await {
-                    Ok(()) => {
-                        if let Some(published) = initial_publication.take() {
-                            published.store(true, Ordering::Relaxed);
-                        }
-                    }
-                    Err(failure) if failure.retry => {
-                        failed_attempts = failed_attempts.saturating_add(1);
-                        let delay = retry_delay(
-                            self.retry_base_delay,
-                            self.retry_max_delay,
-                            failed_attempts,
-                        );
-                        tracing::warn!(first_error = %failure.first, ?delay, "retrying ResourceSlice reconciliation");
-                        tokio::time::sleep(delay).await;
-                        // The scheduled retry covers any pending request.
-                        let _ = self.publish_requests.try_recv();
-                        continue;
-                    }
-                    Err(failure) => {
-                        tracing::warn!(err = %failure.first, "invalid ResourceSlices, waiting for inventory change or poll");
+    /// Drives publication until cancelled. Drop this future to stop polling.
+    /// Existing slices remain advertised until explicitly withdrawn.
+    /// An optional, initially false readiness flag is set on first success
+    /// and stays set across later errors.
+    pub async fn run(mut self, mut initial_publication: Option<Arc<AtomicBool>>) {
+        let mut failed_attempts = 0_u32;
+        loop {
+            match self.reconcile().await {
+                Ok(()) => {
+                    if let Some(published) = initial_publication.take() {
+                        published.store(true, Ordering::Relaxed);
                     }
                 }
-                failed_attempts = 0;
-                tokio::select! {
-                    _ = self.publish_requests.recv() => {}
-                    () = tokio::time::sleep(self.poll_interval) => {}
+                Err(failure) if failure.retry => {
+                    failed_attempts = failed_attempts.saturating_add(1);
+                    let delay =
+                        retry_delay(self.retry_base_delay, self.retry_max_delay, failed_attempts);
+                    tracing::warn!(first_error = %failure.first, ?delay, "retrying ResourceSlice reconciliation");
+                    tokio::time::sleep(delay).await;
+                    // The scheduled retry covers any pending request.
+                    let _ = self.publish_requests.try_recv();
+                    continue;
+                }
+                Err(failure) => {
+                    tracing::warn!(err = %failure.first, "invalid ResourceSlices, waiting for inventory change or poll");
                 }
             }
-        })
+            failed_attempts = 0;
+            tokio::select! {
+                _ = self.publish_requests.recv() => {}
+                () = tokio::time::sleep(self.poll_interval) => {}
+            }
+        }
     }
 }
 

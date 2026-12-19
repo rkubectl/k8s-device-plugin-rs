@@ -17,3 +17,7 @@ Mock connection APIs accept `AsRef<camino::Utf8Path>`. Registration-server
 protocol string or `.to_owned()` when an independently owned path is needed.
 Fixtures use `camino_tempfile::Utf8TempDir`/`NamedUtf8TempFile`, preserving the
 same cleanup ownership as `tempfile` while making temporary paths UTF-8.
+
+The optional `capture` feature provides `capture::CapturedEvents` for
+assertions on tracing events. Keep the guard from `install()` alive on
+the test thread and call `events()` to inspect the captured fields.

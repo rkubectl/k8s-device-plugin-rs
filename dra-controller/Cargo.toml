@@ -1,0 +1,37 @@
+[package]
+name = "k8s-device-plugin-dra-controller"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Kubernetes DRA inventory and claim controllers for Rust"
+readme = "README.md"
+
+[package.metadata.docs.rs]
+all-features = true
+cargo-args = ["--config", 'env.K8S_OPENAPI_ENABLED_VERSION="1.37"']
+
+[dependencies]
+k8s-openapi.workspace = true
+kube.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tracing.workspace = true
+
+k8s-device-plugin-core.workspace = true
+k8s-device-plugin-dra-core.workspace = true
+k8s-quantity = { workspace = true, features = ["k8s-openapi"] }
+
+[dev-dependencies]
+async-trait.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+serde.workspace = true
+k8s-device-plugin-test = { workspace = true, features = ["capture", "dra"] }
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

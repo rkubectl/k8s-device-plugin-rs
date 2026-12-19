@@ -1,10 +1,10 @@
 use camino_tempfile::Utf8TempDir;
 use tracing::Level;
 
+use k8s_device_plugin_test::capture::CapturedEvents;
 use k8s_device_plugin_test::dra_registration::MockRegistrationClient;
 
 use super::*;
-use crate::tests::CapturedEvents;
 
 fn make_server() -> (DraRegistrationServer, Utf8TempDir) {
     let dir = Utf8TempDir::new().expect("create temp dir for registration socket");

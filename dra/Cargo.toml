@@ -35,7 +35,7 @@ tower.workspace = true
 k8s-device-plugin-core.workspace = true
 k8s-device-plugin-dra-core.workspace = true
 k8s-device-plugin-proto = { workspace = true, features = ["dra-health"] }
-k8s-quantity = { workspace = true, features = ["k8s-openapi"] }
+k8s-device-plugin-dra-controller.workspace = true
 
 
 [dev-dependencies]
@@ -43,7 +43,7 @@ async-trait.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 prost.workspace = true
-k8s-device-plugin-test = { workspace = true, features = ["dra"] }
+k8s-device-plugin-test = { workspace = true, features = ["capture", "dra"] }
 camino-tempfile.workspace = true
 tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

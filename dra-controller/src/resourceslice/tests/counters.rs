@@ -8,7 +8,7 @@ use super::*;
 
 struct SnapshotPool(PoolInventory);
 
-#[tonic::async_trait]
+#[async_trait::async_trait]
 impl ResourcePool for SnapshotPool {
     async fn devices(&self) -> BTreeMap<PoolName, Vec<PoolDevice>> {
         panic!("publisher must read one coherent snapshot")

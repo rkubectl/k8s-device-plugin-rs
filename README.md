@@ -24,7 +24,8 @@ callers using standard OS paths should follow the
 | `lib` | The framework itself: `DevicePlugin` (registration + lifecycle) and `DevicePluginService` (the gRPC service adapter that drives a `K8sDevicePlugin` backend). |
 | `test` | Shared test-only helpers (mock kubelet registration server, mock device-plugin client) used by `lib`'s integration tests. |
 | `dra-core` | Transport-independent DRA backend contracts, inventory, quantities, validation and resource-health reporting. |
-| `dra` | Dynamic Resource Allocation (DRA) driver runtime: implements resource-pool publication and kubelet claim preparation. See the [crate guide](dra/README.md) and [Phase 1 design](docs/dra-design.md). |
+| [`dra-controller`](dra-controller/README.md) | Kubernetes inventory publication, claim access and status updates without a kubelet runtime. |
+| `dra` | Node runtime for registration and kubelet claim preparation. Re-exports the controller APIs. See the [crate guide](dra/README.md) and [Phase 1 design](docs/dra-design.md). |
 | `example` | A complete, deployable plugin built on `StaticDevicePlugin`, with a `Dockerfile` and K8s manifests — see [Deploying a real plugin](#deploying-a-real-plugin). |
 
 ## Quickstart

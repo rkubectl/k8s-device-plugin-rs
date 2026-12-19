@@ -24,14 +24,24 @@ use tokio::task;
 use tonic::transport;
 
 use k8s_openapi::Metadata as _;
-use k8s_openapi::api::core::v1 as corev1;
 use k8s_openapi::api::resource::v1 as resourcev1;
-use k8s_openapi::api::resource::v1alpha3 as resourcev1alpha3;
-use k8s_openapi::apimachinery::pkg::api::resource as apiresource;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1 as metav1;
 use kube::ResourceExt as _;
-use kube::api;
 
+pub use k8s_device_plugin_dra_controller::ClaimDeviceStatus;
+pub use k8s_device_plugin_dra_controller::ClaimDeviceStatusError;
+pub use k8s_device_plugin_dra_controller::ClaimDeviceStatusKey;
+pub use k8s_device_plugin_dra_controller::ClaimDeviceStatusPublishOutcome;
+pub use k8s_device_plugin_dra_controller::ClaimDeviceStatusPublisher;
+pub use k8s_device_plugin_dra_controller::ClusterAccess;
+pub use k8s_device_plugin_dra_controller::KubeClientExt;
+pub use k8s_device_plugin_dra_controller::PoolStatusClient;
+pub use k8s_device_plugin_dra_controller::PoolStatusError;
+pub use k8s_device_plugin_dra_controller::PoolStatusQuery;
+pub use k8s_device_plugin_dra_controller::ResourceClaimExt;
+pub use k8s_device_plugin_dra_controller::ResourceSlicePublishTrigger;
+pub use k8s_device_plugin_dra_controller::ResourceSlicePublisher;
+pub use k8s_device_plugin_dra_controller::TimeExt;
 use k8s_device_plugin_dra_core::AllocatedDevice;
 use k8s_device_plugin_dra_core::AttributeValue;
 use k8s_device_plugin_dra_core::ClaimPreparer;
@@ -39,50 +49,28 @@ use k8s_device_plugin_dra_core::ClaimRef;
 use k8s_device_plugin_dra_core::DeviceName;
 use k8s_device_plugin_dra_core::DraDriver;
 use k8s_device_plugin_dra_core::DriverName;
-use k8s_device_plugin_dra_core::InventoryDevice;
 use k8s_device_plugin_dra_core::NodeName;
-use k8s_device_plugin_dra_core::PoolDevice;
-use k8s_device_plugin_dra_core::PoolInventory;
 use k8s_device_plugin_dra_core::PoolName;
 use k8s_device_plugin_dra_core::PrepareError;
 use k8s_device_plugin_dra_core::PreparedDevice;
 use k8s_device_plugin_dra_core::ResolvedClaim;
 use k8s_device_plugin_dra_core::ResourceHealthReporter;
-use k8s_device_plugin_dra_core::ResourcePool;
 
 use k8s_device_plugin_proto::dra;
 
 pub use claim::ClaimResolver;
-pub use device_status::ClaimDeviceStatus;
-pub use device_status::ClaimDeviceStatusError;
-pub use device_status::ClaimDeviceStatusKey;
-pub use device_status::ClaimDeviceStatusPublishOutcome;
-pub use device_status::ClaimDeviceStatusPublisher;
-pub use ext::KubeClientExt;
-pub use ext::ResourceClaimExt;
-pub use ext::TimeExt;
 pub use health::DraPluginLivenessProbe;
 pub use metadata::DeviceMetadataOptions;
-pub use pool_status::PoolStatusClient;
-pub use pool_status::PoolStatusError;
-pub use pool_status::PoolStatusQuery;
 pub use registration::DraRegistrationServer;
 pub use resource_health::DraResourceHealthService;
-pub use resourceslice::ClusterAccess;
-pub use resourceslice::ResourceSlicePublishTrigger;
-pub use resourceslice::ResourceSlicePublisher;
 pub use service::DraPluginService;
 
 mod cdi;
 mod claim;
-mod device_status;
-mod ext;
 mod health;
 mod metadata;
-mod pool_status;
 mod registration;
 mod resource_health;
-mod resourceslice;
 mod service;
 
 /// A mismatch between the configured and backend driver identities.
@@ -201,7 +189,7 @@ impl DraPlugin {
     /// Obtain the handle before starting the plugin and pass it to the code
     /// that updates the backend inventory. Call
     /// [`ResourceSlicePublishTrigger::request_reconcile`] after the new state
-    /// is visible to [`ResourcePool::snapshot`].
+    /// is visible to [`ResourcePool::snapshot`](k8s_device_plugin_dra_core::ResourcePool::snapshot).
     ///
     /// ```
     /// use k8s_device_plugin_dra::DraPlugin;
@@ -349,9 +337,7 @@ impl DraPlugin {
                 return Err(err);
             }
         };
-        let publisher_handle = self
-            .publisher
-            .spawn_with_initial_publication(Some(initial_publication));
+        let publisher_handle = tokio::spawn(self.publisher.run(Some(initial_publication)));
 
         wait_for_component_exit(registration_handle, service_handle, publisher_handle).await
     }

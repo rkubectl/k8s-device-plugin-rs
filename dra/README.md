@@ -265,6 +265,11 @@ reporter below.
 
 ### Cluster-wide publication
 
+For a standalone controller, depend on
+[`k8s-device-plugin-dra-controller`](../dra-controller/README.md) and
+`k8s-device-plugin-dra-core`. This crate re-exports the controller types
+for existing applications and drivers that also need the node runtime.
+
 Use `ResourceSlicePublisher::for_cluster` when one logical device is reachable
 from several nodes. The caller supplies an existing `ResourcePool` backend.
 For a preprovisioned slot reachable throughout the cluster, publish one copy

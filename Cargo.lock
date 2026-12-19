@@ -889,11 +889,11 @@ dependencies = [
  "http-body-util",
  "hyper-util",
  "k8s-device-plugin-core",
+ "k8s-device-plugin-dra-controller",
  "k8s-device-plugin-dra-core",
  "k8s-device-plugin-proto",
  "k8s-device-plugin-test",
  "k8s-openapi",
- "k8s-quantity",
  "kube",
  "parking_lot 0.13.0",
  "prost",
@@ -908,6 +908,27 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "k8s-device-plugin-dra-controller"
+version = "0.10.0"
+dependencies = [
+ "async-trait",
+ "http",
+ "http-body-util",
+ "k8s-device-plugin-core",
+ "k8s-device-plugin-dra-core",
+ "k8s-device-plugin-test",
+ "k8s-openapi",
+ "k8s-quantity",
+ "kube",
+ "parking_lot 0.13.0",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -977,6 +998,7 @@ dependencies = [
  "k8s-device-plugin-proto",
  "k8s-openapi",
  "kube",
+ "parking_lot 0.13.0",
  "serde",
  "serde_json",
  "tokio",
@@ -984,6 +1006,8 @@ dependencies = [
  "tonic",
  "tower",
  "tower-test",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

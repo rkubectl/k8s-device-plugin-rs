@@ -2,7 +2,7 @@
 
 ## Context
 
-[ResourceSlicePublisher](../../../dra/src/resourceslice.rs) currently fetches
+[ResourceSlicePublisher](../../../dra-controller/src/resourceslice.rs) currently fetches
 a Node owner, lists by driver and node, rechecks those fields locally and
 reconciles a complete `ResourcePool::snapshot()`. The node also contributes
 to slice names. [DraPlugin](../../../dra/src/lib.rs) couples initial publication

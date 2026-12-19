@@ -115,6 +115,10 @@ These are explicitly future phases, not rejected — see [Phasing](#phasing).
 
 This original proposal is superseded by the split: DRA contracts now live in
 `dra-core`, while classic core retains shared health and socket primitives.
+The `dra-controller` crate owns ResourceSlice publication, claim and pool
+status and typed Kubernetes API access. The node runtime re-exports these
+APIs, owns kubelet registration, preparation and CDI, and uses the same
+publisher for node-local inventory.
 The runtime compiles protocol health support and activates it per backend.
 The following layout and protocol notes record the initial design.
 

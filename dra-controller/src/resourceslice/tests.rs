@@ -3,10 +3,12 @@ use kube::client;
 use tokio::time::Instant;
 use tracing::Level;
 
+use k8s_device_plugin_dra_core::AttributeValue;
 use k8s_device_plugin_dra_core::DeviceTaint;
 use k8s_device_plugin_dra_core::DeviceTaintEffect;
 use k8s_device_plugin_dra_core::Quantity;
 
+use k8s_device_plugin_test::capture::CapturedEvents;
 use k8s_device_plugin_test::kube_mock::MockKubeHandle;
 use k8s_device_plugin_test::kube_mock::device;
 use k8s_device_plugin_test::kube_mock::mock_kube_client;
@@ -15,7 +17,6 @@ use k8s_device_plugin_test::kube_mock::resource_slice;
 use k8s_device_plugin_test::kube_mock::respond;
 
 use super::*;
-use crate::tests::CapturedEvents;
 
 mod cluster;
 mod counters;
@@ -83,7 +84,7 @@ fn owned_device_conversion_omits_empty_optional_maps() {
 
 struct StaticPool(BTreeMap<PoolName, Vec<PoolDevice>>);
 
-#[tonic::async_trait]
+#[async_trait::async_trait]
 impl ResourcePool for StaticPool {
     async fn devices(&self) -> BTreeMap<PoolName, Vec<PoolDevice>> {
         self.0.clone()
@@ -185,7 +186,7 @@ async fn dropped_constraints_block_initial_readiness_until_a_successful_retry() 
     // Poll twice before the dry-run probe is due.
     let publisher = publisher.with_poll_interval(Duration::from_secs(5));
     let ready = Arc::new(AtomicBool::new(false));
-    let task = publisher.spawn_with_initial_publication(Some(ready.clone()));
+    let task = tokio::spawn(publisher.run(Some(ready.clone())));
     let owner = node("node-0", "node-uid-0");
     respond(&mut handle, 200, &owner).await;
     respond(&mut handle, 200, &resource_slice_list(vec![])).await;
@@ -780,7 +781,7 @@ async fn invalid_inventory_polls_and_wakes_for_a_corrected_snapshot() {
         corrected: AtomicBool,
     }
 
-    #[tonic::async_trait]
+    #[async_trait::async_trait]
     impl ResourcePool for ChangingPool {
         async fn devices(&self) -> BTreeMap<PoolName, Vec<PoolDevice>> {
             let mut devices = widgets(1);
@@ -799,7 +800,7 @@ async fn invalid_inventory_polls_and_wakes_for_a_corrected_snapshot() {
     let publisher = publisher.with_poll_interval(interval);
     let trigger = publisher.publish_trigger();
     let ready = Arc::new(AtomicBool::new(false));
-    let task = publisher.spawn_with_initial_publication(Some(ready.clone()));
+    let task = tokio::spawn(publisher.run(Some(ready.clone())));
     let owner = node("node-0", "node-uid-0");
     let slices = resource_slice_list(vec![]);
     let start = Instant::now();
@@ -1053,7 +1054,7 @@ fn retry_delay_is_bounded() {
 
 struct TaintedInventory(Vec<InventoryDevice>);
 
-#[tonic::async_trait]
+#[async_trait::async_trait]
 impl ResourcePool for TaintedInventory {
     async fn devices(&self) -> BTreeMap<PoolName, Vec<PoolDevice>> {
         panic!("publication must use the complete inventory override")
