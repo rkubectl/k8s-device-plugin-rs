@@ -20,6 +20,8 @@ DRIVER = "fabric.example.com"
 LABEL = DRIVER + "/island"
 SLOT = {"driver": DRIVER, "pool": "island-a", "device": "slot-0"}
 CONDITIONS = {"bindingConditions": [DRIVER + "/Ready"], "bindingFailureConditions": [DRIVER + "/Failed"]}
+GATE = "DRAOptionalNodeOperations"
+CONTROL_PLANE = ("kube-apiserver", "kube-controller-manager", "kube-scheduler")
 
 
 def require(condition, message):
@@ -126,11 +128,20 @@ def uid(obj):
     return obj["metadata"]["uid"]
 
 
+def pod_ready(pod):
+    return (
+        not pod["metadata"].get("deletionTimestamp")
+        and pod["status"].get("phase") == "Running"
+        and any(
+            c["type"] == "Ready" and c["status"] == "True" for c in pod["status"].get("conditions", [])
+        )
+    )
+
+
 def ready(pod):
     statuses = pod["status"].get("containerStatuses", [])
     return (
-        not pod["metadata"].get("deletionTimestamp")
-        and pod["status"]["phase"] == "Running"
+        pod_ready(pod)
         and len(statuses) == 1
         and statuses[0]["ready"]
         and statuses[0]["restartCount"] == 0
@@ -164,8 +175,14 @@ def epoch(backend):
     return f"{uid(backend)}:{record(backend)['counter']}"
 
 
-def validate_claim(claim, backend):
+def check_policy(spec, controller_only):
+    expected = ["*"] if controller_only else []
+    require(spec.get("skipNodeOperations", []) == expected, f"Expected skipNodeOperations {expected}")
+
+
+def validate_claim(claim, backend, controller_only=False):
     [result] = claim["status"]["allocation"]["devices"]["results"]
+    check_policy(result, controller_only)
     [device] = claim["status"]["devices"]
     require(all(result[k] == device[k] == v for k, v in SLOT.items()), "Wrong slot")
     require(
@@ -235,10 +252,13 @@ def competitor(claim, deployment):
 
 
 class Fabric:
-    def __init__(self, cluster, workers, image):
+    def __init__(self, cluster, workers, image, controller_only=False):
         self.cluster = cluster
         self.workers = workers
         self.image = image
+        self.controller_only = controller_only
+        self.driver = FIXTURE / ("controller-only/driver" if controller_only else "k8s")
+        self.workload = FIXTURE / ("controller-only/workload" if controller_only else "workload")
 
     def k(self, *args, ns=WORK, **kwargs):
         return run(
@@ -263,17 +283,23 @@ class Fabric:
 
     def drivers(self):
         pods = self.get("pods", ns=SYSTEM)["items"]
-        if len(pods) != 3 or not all(ready(p) for p in pods):
+        if len(pods) != (1 if self.controller_only else 3) or not all(ready(p) for p in pods):
             return None
         require(
             all(p["status"]["containerStatuses"][0]["imageID"] == self.image for p in pods),
             "Driver image differs from imported image",
         )
-        require(
-            {p["spec"]["nodeName"] for p in pods if p["spec"]["serviceAccountName"] == "node"}
-            == self.workers,
-            "Missing node plugin",
-        )
+        [controller] = [p for p in pods if p["spec"]["serviceAccountName"] == "controller"]
+        role = "controller-only" if self.controller_only else "controller"
+        require(controller["spec"]["containers"][0]["args"] == [role], "Wrong controller mode")
+        if self.controller_only:
+            require(not self.get("daemonsets", ns=SYSTEM)["items"], "Unexpected node DaemonSet")
+        else:
+            require(
+                {p["spec"]["nodeName"] for p in pods if p["spec"]["serviceAccountName"] == "node"}
+                == self.workers,
+                "Missing node plugin",
+            )
         return {uid(p) for p in pods}
 
     def scale(self, count):
@@ -285,7 +311,9 @@ class Fabric:
     def access(self):
         for account in ("node", "controller"):
             for verb, name in (("get", "fabric-slot"), ("update", "fabric-slot"), ("get", "other")):
-                allowed = name == "fabric-slot" and (verb == "get" or account == "controller")
+                allowed = name == "fabric-slot" and (
+                    account == "controller" or (verb == "get" and not self.controller_only)
+                )
                 try:
                     answer = self.k(
                         "auth",
@@ -301,6 +329,27 @@ class Fabric:
                     answer = "no"
                 require(answer == ("yes" if allowed else "no"), f"Unexpected {account} {verb} on {name}")
 
+    def worker_files(self):
+        if not self.controller_only:
+            return {w: hashes(w) for w in self.workers}
+        # Fresh workers must never acquire the fixture's registration, plugin or CDI files.
+        for worker in self.workers:
+            run(
+                "container",
+                "exec",
+                worker,
+                "sh",
+                "-ec",
+                """
+                cd /var/lib/kubelet
+                test ! -e plugins/fabric.example.com
+                for f in plugins_registry/fabric_example_com-* /var/run/cdi/fabric.example.com*; do
+                    test ! -e "$f"
+                done
+                """,
+            )
+        return {w: [] for w in self.workers}
+
     def attachment(self, name, count):
         pods = [
             p
@@ -312,14 +361,19 @@ class Fabric:
         claim = self.get("resourceclaim/" + name)
         if reservations(claim) != {uid(p) for p in pods}:
             return None
-        validate_claim(claim, self.backend())
+        validate_claim(claim, self.backend(), self.controller_only)
         placement = {p["spec"]["nodeName"]: uid(p) for p in pods}
         require(len(placement) == count and placement.keys() <= self.workers, "Wrong placement")
-        files = {w: hashes(w) for w in self.workers}
-        if not all(attached(files[w], uid(claim) if w in placement else None) for w in files):
+        files = self.worker_files()
+        if not self.controller_only and not all(
+            attached(files[w], uid(claim) if w in placement else None) for w in files
+        ):
             return None
         for pod in pods:
             path = f"/var/run/kubernetes.io/dra-device-attributes/resourceclaims/{name}/fabric/{DRIVER}-metadata.json"
+            if self.controller_only:
+                self.k("exec", pod["metadata"]["name"], "--", "test", "!", "-e", path)
+                continue
             meta = json.loads(self.k("exec", pod["metadata"]["name"], "--", "cat", path))
             require(
                 uid(meta) == uid(claim)
@@ -342,6 +396,8 @@ class Fabric:
         claim = self.get("resourceclaim/shared")
         pods = self.get("pods")["items"]
         if held(claim, pods, self.get("events")["items"]):
+            [result] = claim["status"]["allocation"]["devices"]["results"]
+            check_policy(result, self.controller_only)
             return claim
 
     def blocked(self):
@@ -367,22 +423,26 @@ class Fabric:
     def provision(self):
         self.k("label", "nodes", *sorted(self.workers), LABEL + "=a")
         # Kustomize includes objects in two namespaces. Do not override them.
-        self.k("apply", "-f", FIXTURE / "k8s/access.yaml", ns=None)
+        if self.controller_only:
+            self.k("create", "namespace", SYSTEM, "--save-config", ns=None)
+        else:
+            self.k("apply", "-f", FIXTURE / "k8s/access.yaml", ns=None)
         self.k("create", "-f", FIXTURE / "backend.yaml", ns=SYSTEM)
-        self.k("apply", "-k", FIXTURE / "k8s", ns=None)
+        self.k("apply", "-k", self.driver, ns=None)
         self.access()
-        until("Waiting for controller and both plugins", self.drivers)
+        until("Waiting for driver Pods", self.drivers)
         slices = until("Waiting for shared slot", self.slices)
         [published] = slices
+        check_policy(published["spec"], self.controller_only)
         require(
             published["spec"]["devices"] == [{"name": SLOT["device"], **CONDITIONS}],
             "Missing binding conditions",
         )
         self.stop_controller()
-        self.k("apply", "-k", FIXTURE / "workload")
+        self.k("apply", "-k", self.workload)
         pending = until("Waiting for both unbound reservations", self.binding)
         self.k("scale", "deployment/controller", "--replicas=1", ns=SYSTEM)
-        before = until("Checking two mounted identities", lambda: self.attachment("shared", 2))
+        before = until("Checking both participants", lambda: self.attachment("shared", 2))
         claim, _, _ = before
         require(
             uid(claim) == uid(pending)
@@ -395,9 +455,12 @@ class Fabric:
 
     def restart(self, slices, before):
         backend = self.backend()
-        self.k("apply", "-k", FIXTURE / "k8s", ns=None)
+        self.k("apply", "-k", self.driver, ns=None)
         drivers = until("Checking restored controller", self.drivers)
-        for resource in ("deployment/controller", "daemonset/node"):
+        resources = ["deployment/controller"]
+        if not self.controller_only:
+            resources.append("daemonset/node")
+        for resource in resources:
             print("Restarting", resource, file=sys.stderr, flush=True)
             self.k("rollout", "restart", resource, ns=SYSTEM)
             self.k("rollout", "status", resource, "--timeout=120s", ns=SYSTEM)
@@ -439,7 +502,7 @@ class Fabric:
                 and not any(
                     claim.get("status", {}).get(k) for k in ("allocation", "devices", "reservedFor")
                 )
-                and all(not hashes(w) for w in self.workers)
+                and not any(self.worker_files().values())
             )
 
         until("Waiting for release with controller offline", drained)
@@ -514,7 +577,7 @@ class Fabric:
         self.stop_controller()
         active = self.backend()
         self.k("delete", "pod/waiting-consumer")
-        until("Waiting for both workers to detach", lambda: all(not hashes(w) for w in self.workers))
+        until("Checking worker cleanup", lambda: not any(self.worker_files().values()))
         self.k("delete", "resourceclaim/waiting", "deployment/participants")
         self.k("delete", "deviceclass/" + DRIVER, ns=None)
         spec = self.get("deployment/controller", ns=SYSTEM)["spec"]["template"]["spec"]
@@ -536,9 +599,7 @@ class Fabric:
         )
         require(not self.slices(), "Withdrawal left advertised inventory")
         idle = self.backend()
-        require(
-            record(idle)["state"] == "Idle" and epoch(idle) == epoch(active), "Backend did not drain"
-        )
+        require(record(idle)["state"] == "Idle" and epoch(idle) == epoch(active), "Backend did not drain")
 
     def exercise(self):
         slices, before = self.provision()
@@ -555,11 +616,91 @@ class Fabric:
         )
         result["epochs"] = [epoch(b) for b in (original, reacquired, replacement)]
         result["initialParticipants"] = before[1]
+        result["mode"] = "controller-only" if self.controller_only else "controller-and-node"
+        if self.controller_only:
+            result["slicePolicy"] = slices[0]["spec"]["skipNodeOperations"]
+            [allocation] = before[0]["status"]["allocation"]["devices"]["results"]
+            result["allocationPolicy"] = allocation["skipNodeOperations"]
         self.retire(slices)
         return {"image": self.image, "slice": uid(slices[0]), **result, "remainingSlices": 0}
 
 
-def validate(cluster, workers, archive, version):
+def enable_optional_operations(cluster, workers, k):
+    """Enable the alpha gate only on the runner's verified, disposable 1.37 VMs."""
+    flag = f"--feature-gates={GATE}=true"
+    require(run("container", "exec", cluster, "hostname") == cluster, "Wrong control plane")
+
+    def read(node, path):
+        source = run("container", "exec", node, "cat", path)
+        return json.loads(run("yq", "-o=json", ".", input=source))
+
+    def replace(node, path, config):
+        # Atomic replacement. Kubelet ignores dotfiles in the static Pod directory.
+        run(
+            "container",
+            "exec",
+            "-i",
+            node,
+            "sh",
+            "-ec",
+            'tmp=$(mktemp "$(dirname "$1")/.fabric.XXXXXX"); cat >"$tmp"; mv "$tmp" "$1"',
+            "sh",
+            path,
+            input=json.dumps(config),
+        )
+
+    for worker in sorted(workers):
+        path = "/var/lib/kubelet/config.yaml"
+        config = read(worker, path)
+        require(
+            config["kind"] == "KubeletConfiguration"
+            and config["apiVersion"] == "kubelet.config.k8s.io/v1beta1"
+            and GATE not in config.get("featureGates", {}),
+            "Unexpected worker configuration",
+        )
+        config.setdefault("featureGates", {})[GATE] = True
+        replace(worker, path, config)
+        run("container", "exec", worker, "systemctl", "restart", "kubelet")
+
+    for component in CONTROL_PLANE:
+        path = f"/etc/kubernetes/manifests/{component}.yaml"
+        pod = read(cluster, path)
+        [container] = pod["spec"]["containers"]
+        command = container["command"]
+        require(
+            pod["kind"] == "Pod"
+            and pod["metadata"]["name"] == component
+            and command[0] == component
+            and not any(arg.startswith("--feature-gates") for arg in command),
+            "Unexpected control-plane manifest",
+        )
+        command.append(flag)
+        replace(cluster, path, pod)
+
+    def worker_enabled(worker):
+        data = json.loads(k("get", "--raw", f"/api/v1/nodes/{worker}/proxy/configz"))
+        return data["kubeletconfig"].get("featureGates", {}).get(GATE) is True
+
+    def enabled():
+        # The API server restarts. Old Ready conditions alone do not prove adoption.
+        try:
+            pods = json.loads(k("-n", "kube-system", "get", "pods", "-o", "json"))["items"]
+            running = {
+                p["metadata"]["name"]
+                for p in pods
+                if flag in p["spec"]["containers"][0].get("command", []) and pod_ready(p)
+            }
+            return all(f"{c}-{cluster}" in running for c in CONTROL_PLANE) and all(
+                worker_enabled(w) for w in workers
+            )
+        except subprocess.CalledProcessError:
+            return False
+
+    until(f"Waiting for {GATE} on control plane and workers", enabled)
+    k("wait", "--for=condition=Ready", "nodes", "--all", "--timeout=120s")
+
+
+def validate(cluster, workers, archive, version, controller_only):
     def k(*args):
         return run("kubectl", "--context", cluster, *args, timeout=150)
 
@@ -581,7 +722,9 @@ def validate(cluster, workers, archive, version):
     )
     print("Loading driver on both workers", file=sys.stderr, flush=True)
     [image] = {load_image(w, archive) for w in sorted(workers)}
-    fabric = Fabric(cluster, workers, image)
+    if controller_only:
+        enable_optional_operations(cluster, workers, k)
+    fabric = Fabric(cluster, workers, image, controller_only)
     try:
         return fabric.exercise()
     except Exception:
@@ -594,7 +737,7 @@ def validate(cluster, workers, archive, version):
         raise
 
 
-def run_cluster(cluster, workers, archive, version):
+def run_cluster(cluster, workers, archive, version, controller_only=False):
     print("Creating", cluster, file=sys.stderr, flush=True)
     run(
         "container",
@@ -623,7 +766,7 @@ def run_cluster(cluster, workers, archive, version):
     )
     try:
         verify_profile(cluster, workers, version, config)
-        return validate(cluster, workers, archive, version)
+        return validate(cluster, workers, archive, version, controller_only)
     finally:
         require(
             inventory("cluster", "ls")[cluster]["configuration"] == config,
@@ -642,7 +785,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, help="linux/arm64 shared-fabric:local OCI tar")
     parser.add_argument("--kubernetes-version", choices=["v1.36.4", "v1.37.0"], required=True)
+    parser.add_argument(
+        "--controller-only",
+        action="store_true",
+        help="enable DRAOptionalNodeOperations in a new v1.37.0 cluster and omit node plugins",
+    )
     args = parser.parse_args()
+    if args.controller_only:
+        if args.kubernetes_version != "v1.37.0":
+            parser.error("--controller-only requires Kubernetes v1.37.0")
+        yq = run("yq", "--version")
+        require("mikefarah/yq/" in yq and "version v4." in yq, "Requires Mike Farah yq v4")
     require(args.archive.is_file(), "Missing OCI archive")
     require(
         platform.system() == "Darwin" and platform.machine() == "arm64", "Requires native macOS arm64"
@@ -652,7 +805,9 @@ def main():
     preflight(workers | {cluster})
     with tempfile.TemporaryDirectory() as private:
         os.environ["KUBECONFIG"] = str(Path(private) / "config")
-        report = run_cluster(cluster, workers, args.archive, args.kubernetes_version)
+        report = run_cluster(
+            cluster, workers, args.archive, args.kubernetes_version, args.controller_only
+        )
     print(json.dumps({"profile": cluster, "version": args.kubernetes_version, **report}, indent=2))
 
 

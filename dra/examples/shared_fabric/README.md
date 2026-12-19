@@ -84,10 +84,30 @@ python3 dra/hack/validate-shared-fabric.py --kubernetes-version v1.36.4 target/f
 Use `--kubernetes-version v1.37.0` for the other supported server.
 The runner creates a random profile with a private kubeconfig, verifies
 native workers with Rosetta disabled and imports the archive directly into
-each worker. It checks binding while the controller is stopped, mounted
-IDs, restart stability, contention, independent detach, slot reuse, late
-claim deletion and guarded withdrawal. It writes progress to stderr and
-a JSON summary to stdout after profile removal.
+each worker. By default it checks both node plugins and mounted IDs.
+
+For a controller-only run, build the current example with the 1.37 schema
+and install [Mike Farah's yq v4](https://github.com/mikefarah/yq) on the host.
+From the workspace root run
+
+```sh
+python3 dra/hack/validate-shared-fabric.py --kubernetes-version v1.37.0 --controller-only target/fabric.tar
+```
+
+This option enables the alpha `DRAOptionalNodeOperations` gate only in the
+new v1.37.0 profile. It restarts both worker kubelets and updates the static
+Pod manifests for the API server, scheduler and controller manager. It
+checks the running control plane and both kubelet configurations before
+applying the [controller-only overlays](#controller-only-walkthrough).
+The test requires `skipNodeOperations: ["*"]` on the published slice and
+the claim allocation, two Ready consumers on distinct workers, and no
+node DaemonSet, driver files or mounted metadata.
+
+Both modes check binding while the controller is stopped, restart stability,
+same-UID reacquisition, stale release rejection, contention, independent
+consumer removal, slot reuse, late claim deletion and guarded withdrawal.
+The runner writes progress to stderr and a JSON summary to stdout after
+profile removal.
 
 After a test failure the runner also deletes its verified profile. If
 creation fails or profile ownership becomes uncertain, inspect the printed
@@ -96,6 +116,13 @@ before any manual cleanup. The VM-free guard tests run in CI and locally
 with `python3 dra/hack/test-validate-shared-fabric.py`.
 
 ## Live validation
+
+The [two-mode regression](../../../docs/validation/bs92-2026-12-19.json)
+used one image built from `db936e4` with the 1.37 schema after extracting
+the controller and fabric crates. The default v1.37.0 cluster ran the
+controller and two node plugins. A separate v1.37.0 cluster with
+`DRAOptionalNodeOperations` enabled ran only the controller. Both workers
+started consumers of the same claim without local metadata in that run.
 
 The [1.37 schema baseline](../../../docs/validation/rj24-2026-12-19.json)
 uses the fenced driver from `09ae09a` with `k8s-openapi` 0.29.0 on two
@@ -183,9 +210,9 @@ kubectl -n fabric-example get pods -l app=fabric-participant -o json |
 The controller probes each skip-all write with a dry run and verifies
 the persisted response. It rejects a missing or partial skip policy on
 the allocation. Inspect controller logs on failure. Follow [retirement](#retirement)
-with `controller-only/driver` in place of `k8s` for final deletion. The
-plugin-free path has mock and manifest checks. Live two-worker acceptance
-is pending a qualified cluster.
+with `controller-only/driver` in place of `k8s` for final deletion.
+See the [two-worker test](#repeatable-two-worker-test) to automate the
+entire lifecycle on a disposable cluster.
 
 ## Disposable cluster walkthrough with a node plugin
 

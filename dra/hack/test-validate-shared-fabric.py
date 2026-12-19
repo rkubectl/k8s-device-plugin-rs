@@ -2,6 +2,7 @@
 """VM-free guard and lifecycle checks for the shared fabric acceptance test."""
 
 import importlib.util
+import io
 import json
 import sys
 import unittest
@@ -18,6 +19,137 @@ spec.loader.exec_module(fabric)
 
 
 class FabricTest(unittest.TestCase):
+    def test_controller_only_rejects_unsupported_version_before_creation(self):
+        args = ["test", "--kubernetes-version", "v1.36.4", "--controller-only", "fabric.tar"]
+        with (
+            patch.object(sys, "argv", args),
+            patch.object(sys, "stderr", new_callable=io.StringIO) as error,
+            patch.object(fabric, "run") as run,
+            self.assertRaises(SystemExit),
+        ):
+            fabric.main()
+        self.assertIn("--controller-only requires Kubernetes v1.37.0", error.getvalue())
+        run.assert_not_called()
+
+    def test_gate_requires_updated_control_plane_and_both_live_kubelets(self):
+        writes = {}
+        restarts = []
+        workers = {"a", "b"}
+
+        def command(*args, **kwargs):
+            if args[0] == "yq":
+                return kwargs["input"]
+            self.assertEqual(args[:2], ("container", "exec"))
+            if args[2] == "-i":
+                writes[args[3], args[-1]] = json.loads(kwargs["input"])
+                return
+            node = args[2]
+            if args[3] == "hostname":
+                return node
+            if args[3] == "systemctl":
+                self.assertEqual(args[4:], ("restart", "kubelet"))
+                restarts.append(node)
+                return
+            self.assertEqual(args[3], "cat")
+            if node in workers:
+                return json.dumps(
+                    {
+                        "apiVersion": "kubelet.config.k8s.io/v1beta1",
+                        "kind": "KubeletConfiguration",
+                        "featureGates": {"Other": True},
+                    }
+                )
+            component = Path(args[-1]).stem
+            return json.dumps(
+                {
+                    "kind": "Pod",
+                    "metadata": {"name": component},
+                    "spec": {"containers": [{"command": [component, "--other"]}]},
+                }
+            )
+
+        pods = []
+        enabled = set()
+
+        def kubectl(*args):
+            if args[0] == "wait":
+                return
+            if "--raw" in args:
+                worker = args[-1].split("/")[4]
+                return json.dumps({"kubeletconfig": {"featureGates": {fabric.GATE: worker in enabled}}})
+            return json.dumps({"items": pods})
+
+        def rollout(description, check):
+            self.assertEqual(set(restarts), workers)
+            for worker in workers:
+                config = writes[worker, "/var/lib/kubelet/config.yaml"]
+                self.assertEqual(config["featureGates"], {"Other": True, fabric.GATE: True})
+            for component in ("kube-apiserver", "kube-controller-manager", "kube-scheduler"):
+                pod = writes["test", f"/etc/kubernetes/manifests/{component}.yaml"]
+                self.assertEqual(
+                    pod["spec"]["containers"][0]["command"],
+                    [component, "--other", "--feature-gates=DRAOptionalNodeOperations=true"],
+                )
+                pod["metadata"]["name"] += "-test"
+                pod["status"] = {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+                pods.append(pod)
+            enabled.add("a")
+            self.assertFalse(check())
+            enabled.add("b")
+            self.assertTrue(check())
+            pods[-1]["spec"]["containers"][0]["command"].pop()
+            self.assertFalse(check())
+
+        with patch.object(fabric, "run", command), patch.object(fabric, "until", rollout):
+            fabric.enable_optional_operations("test", workers, kubectl)
+
+    def test_gate_refuses_unexpected_worker_config_before_write(self):
+        config = {"kind": "Pod", "apiVersion": "v1"}
+        with (
+            patch.object(fabric, "run", side_effect=["test", "yaml", json.dumps(config)]) as run,
+            self.assertRaisesRegex(RuntimeError, "worker configuration"),
+        ):
+            fabric.enable_optional_operations("test", {"a", "b"}, None)
+        self.assertEqual(run.call_count, 3)
+
+    def test_controller_only_rejects_stripped_slice_before_submitting_workload(self):
+        test = fabric.Fabric("test", {"a", "b"}, "image", controller_only=True)
+        with (
+            patch.object(test, "k") as k,
+            patch.object(test, "access"),
+            patch.object(fabric, "until", side_effect=[{"controller"}, [{"spec": {}}]]),
+            self.assertRaisesRegex(RuntimeError, "skipNodeOperations"),
+        ):
+            test.provision()
+        applied = [c.args[-1] for c in k.call_args_list if c.args[0] == "apply"]
+        self.assertEqual(applied, [fabric.FIXTURE / "controller-only/driver"])
+        self.assertEqual(test.workload, fabric.FIXTURE / "controller-only/workload")
+
+    def test_controller_only_requires_one_ready_controller_and_no_daemonset(self):
+        test = fabric.Fabric("test", {"a", "b"}, "image", controller_only=True)
+        pod = {
+            "metadata": {"uid": "controller"},
+            "spec": {"serviceAccountName": "controller", "containers": [{"args": ["controller-only"]}]},
+            "status": {
+                "phase": "Running",
+                "conditions": [{"type": "Ready", "status": "True"}],
+                "containerStatuses": [{"imageID": "image", "ready": True, "restartCount": 0}],
+            },
+        }
+        daemonsets = []
+        with patch.object(
+            test,
+            "get",
+            side_effect=lambda resource, **kwargs: {"items": [pod] if resource == "pods" else daemonsets},
+        ):
+            self.assertEqual(test.drivers(), {"controller"})
+            pod["status"]["conditions"][0]["status"] = "False"
+            self.assertIsNone(test.drivers())
+            pod["status"]["conditions"][0]["status"] = "True"
+            daemonsets.append({"metadata": {"name": "node"}})
+            with self.assertRaisesRegex(RuntimeError, "DaemonSet"):
+                test.drivers()
+
     def test_profile_or_vm_collision_and_busy_runtime(self):
         for name, state in [("test", "stopped"), ("other", "running")]:
             with (
@@ -109,6 +241,13 @@ class FabricTest(unittest.TestCase):
         slot = {**fabric.SLOT, "version": 1, "counter": 2, "state": {"Active": owner}}
         backend = {"metadata": {"uid": "backend"}, "data": {"slot.json": json.dumps(slot)}}
         fabric.validate_claim(claim, backend)
+        for policy in ({}, {"skipNodeOperations": []}, {"skipNodeOperations": ["Prepare"]}):
+            with patch.dict(result, policy), self.assertRaisesRegex(RuntimeError, "skipNodeOperations"):
+                fabric.validate_claim(claim, backend, controller_only=True)
+        with patch.dict(result, {"skipNodeOperations": ["*"]}):
+            fabric.validate_claim(claim, backend, controller_only=True)
+            with self.assertRaisesRegex(RuntimeError, "skipNodeOperations"):
+                fabric.validate_claim(claim, backend)
         for change in (
             {"counter": 1},
             {"state": "Idle"},

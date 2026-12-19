@@ -428,6 +428,22 @@ single-slot contract.
 
 ## Cluster validation
 
+### Shared fabric modes on Kubernetes 1.37.0
+
+On 2026-12-19 the [two-worker runner](../dra/examples/shared_fabric/README.md#repeatable-two-worker-test)
+used the same arm64 image from `db936e4` in two fresh clusters. The default
+cluster required node preparation and mounted claim metadata on both
+workers. The second cluster enabled the alpha `DRAOptionalNodeOperations`
+gate on the API server, scheduler, controller manager and both worker
+kubelets. The controller published `skipNodeOperations: ["*"]`. Kubernetes
+preserved that policy in the slice and allocation. Both Pods became Ready
+on distinct workers with one shared claim and no registered fabric plugin.
+
+This verifies the simulated lifecycle with 1.37 bindings. The default
+1.37 server still drops the optional policy. The earlier `rj24` image
+remains the separate baseline for Kubernetes 1.38 replay.
+See [environment, image digests and lifecycle evidence](validation/bs92-2026-12-19.json).
+
 ### Shared fabric slot on Kubernetes 1.37.0
 
 On 2026-12-18 a standalone publisher built from `87def02` advertised one

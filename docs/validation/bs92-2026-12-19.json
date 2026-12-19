@@ -1,0 +1,136 @@
+{
+  "tasks": [
+    "k8s-device-plugin-rs-bs92",
+    "k8s-device-plugin-rs-ij7e",
+    "k8s-device-plugin-rs-igjf"
+  ],
+  "date": "2026-12-19",
+  "runner": "dra/hack/validate-shared-fabric.py",
+  "scope": "Simulated single-slot fabric on two separate Kubernetes v1.37.0 clusters. No physical device programming, connectivity or traffic isolation.",
+  "environment": {
+    "helper": "1.8.0-k8s-versioned (7b8465d)",
+    "architecture": "arm64",
+    "rosetta": false,
+    "sharedImageStore": false,
+    "kubectl": "v1.38.0",
+    "yq": "v4.55.1"
+  },
+  "build": {
+    "commit": "db936e4bb803c71946b00b86f778019066c7e3e8",
+    "kubeletSubmodule": "98912ce841e56c346b0e9a086eee5ee6c2764832",
+    "schema": "1.37",
+    "k8sOpenapi": "0.29.0",
+    "rustc": "1.98.1",
+    "target": "aarch64-unknown-linux-gnu",
+    "profile": "dev, stripped, offline, locked",
+    "dockerfileTested": false,
+    "archiveSha256": "abf4a6be9316dcb741dbda637a865637b018dc44f9cd5c7d6773059d04af1628",
+    "driverManifest": "sha256:4b5c2752b96e2ffb6e37f1373359be8a6c5e145b895c7e9f1ce1049019121502",
+    "driverConfig": "sha256:c4ed1b014528602095af06219bf2fb2678fc63ffcbf42db907b143f4a64daf6a"
+  },
+  "runs": [
+    {
+      "profile": "dra-fab-355ae5e64a",
+      "version": "v1.37.0",
+      "image": "sha256:c4ed1b014528602095af06219bf2fb2678fc63ffcbf42db907b143f4a64daf6a",
+      "slice": "4688e9de-3f2f-4faa-812d-297be3cfb079",
+      "shared": "aa8121a4-6d94-4874-b2f2-af8cc59b2ef2",
+      "participants": {
+        "dra-fab-355ae5e64a-worker-2": "041ecc9c-3387-4d0e-9c05-3e86cf11a5f2",
+        "dra-fab-355ae5e64a-worker-1": "0091fd3e-fa2b-4a9c-a0b3-cb60d3a8c07e"
+      },
+      "survivor": {
+        "dra-fab-355ae5e64a-worker-2": "041ecc9c-3387-4d0e-9c05-3e86cf11a5f2"
+      },
+      "waiting": "0ec751a8-b360-4c55-bd81-584444175e51",
+      "replacement": {
+        "dra-fab-355ae5e64a-worker-2": "4969c01e-580f-4ea6-85e8-8bd9f25d9488"
+      },
+      "epochs": [
+        "6fd17509-363c-46b1-b590-1ab148883414:1",
+        "6fd17509-363c-46b1-b590-1ab148883414:2",
+        "6fd17509-363c-46b1-b590-1ab148883414:3"
+      ],
+      "initialParticipants": {
+        "dra-fab-355ae5e64a-worker-2": "bcb4d948-9031-4b0f-b7d8-2fbefc534956",
+        "dra-fab-355ae5e64a-worker-1": "77b4ed5d-d41a-4786-8023-646109ee5497"
+      },
+      "remainingSlices": 0,
+      "mode": "controller-and-node",
+      "nodeImage": "docker.io/kindest/node@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5",
+      "runnerRevision": "db936e4bb803c71946b00b86f778019066c7e3e8",
+      "verified": [
+        "Controller and both node plugins ran the imported image before and after restart",
+        "The two consumers mounted the claim UID and kept their CDI and journal hashes through restart",
+        "Scaling down to one participant removed only the departing worker attachment"
+      ]
+    },
+    {
+      "profile": "dra-fab-198d362267",
+      "version": "v1.37.0",
+      "image": "sha256:c4ed1b014528602095af06219bf2fb2678fc63ffcbf42db907b143f4a64daf6a",
+      "slice": "9fceeac7-0098-4804-8b8d-e735ea3feb00",
+      "shared": "c02a0ee5-0f28-48bb-bbb5-0aed3e2604aa",
+      "participants": {
+        "dra-fab-198d362267-worker-1": "1909527e-3767-4ef5-8f68-d1f058fc725e",
+        "dra-fab-198d362267-worker-2": "e1093430-50c4-4d8c-a995-034983060c96"
+      },
+      "survivor": {
+        "dra-fab-198d362267-worker-2": "e1093430-50c4-4d8c-a995-034983060c96"
+      },
+      "waiting": "ae4d208c-b0b8-4796-a92c-65d81c39fb67",
+      "replacement": {
+        "dra-fab-198d362267-worker-2": "7691b1e1-515e-45ca-a456-af92b0f8392f"
+      },
+      "epochs": [
+        "9adebd52-1c7d-4ed2-8880-ffb3649ee294:1",
+        "9adebd52-1c7d-4ed2-8880-ffb3649ee294:2",
+        "9adebd52-1c7d-4ed2-8880-ffb3649ee294:3"
+      ],
+      "initialParticipants": {
+        "dra-fab-198d362267-worker-1": "af064a08-b2ae-44db-b928-db75df8b9662",
+        "dra-fab-198d362267-worker-2": "19081006-c373-49bf-931a-66afec36bc65"
+      },
+      "mode": "controller-only",
+      "slicePolicy": [
+        "*"
+      ],
+      "allocationPolicy": [
+        "*"
+      ],
+      "remainingSlices": 0,
+      "nodeImage": "docker.io/kindest/node@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5",
+      "runnerOption": "--controller-only",
+      "runnerGitBlob": "69eb57bea54bc319baa513f4705396ada08ce48b",
+      "gate": "DRAOptionalNodeOperations",
+      "controlPlane": [
+        "kube-apiserver",
+        "kube-controller-manager",
+        "kube-scheduler"
+      ],
+      "enabledWorkerKubelets": 2,
+      "verified": [
+        "The three updated static Pods were Ready and both running kubelet configurations reported the gate enabled",
+        "The stored slice and allocation each retained the wildcard skip policy",
+        "One controller ran without a node DaemonSet, registration, plugin directory, CDI files or participant metadata mount",
+        "The node account lacked backend access and the controller restarted without disturbing either participant"
+      ]
+    }
+  ],
+  "verifiedInBoth": [
+    "Scheduler events showed BindingConditionsPending before Scheduled for all five consumer Pod UIDs",
+    "Two reservations remained unbound with BindingConditionsPending until controller reconciliation",
+    "Two participants on distinct workers shared one named claim with the active backend epoch",
+    "The same claim UID reacquired epoch 2 after offline release and stale release returned Conflict",
+    "The competing claim stayed blocked until the last original consumer exited and acquired epoch 3",
+    "Late deletion of the original claim left the replacement intact",
+    "Occupied withdrawal was refused and final withdrawal restored Idle at counter 3 with no slices"
+  ],
+  "cleanup": {
+    "temporaryProfilesAndKubeconfigsRemoved": true,
+    "unchangedSavedProfiles": 14,
+    "unchangedSavedNodes": 8,
+    "builder": "remained stopped",
+    "unchangedMachinesContextConfigImagesPropertiesAndBundledPlugin": true
+  }
+}
