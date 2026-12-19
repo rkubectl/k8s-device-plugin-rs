@@ -1,0 +1,26 @@
+[package]
+name = "k8s-device-plugin-dra-fabric"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Fenced shared fabric allocation for Kubernetes DRA drivers"
+readme = "README.md"
+
+[package.metadata.docs.rs]
+all-features = true
+cargo-args = ["--config", 'env.K8S_OPENAPI_ENABLED_VERSION="1.37"']
+
+[dependencies]
+async-trait.workspace = true
+k8s-openapi.workspace = true
+kube.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+
+k8s-device-plugin-dra-controller.workspace = true
+k8s-device-plugin-dra-core.workspace = true
+
+[lints]
+workspace = true

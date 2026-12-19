@@ -1,9 +1,12 @@
+use std::collections::BTreeMap;
+
 use camino::Utf8Path;
 
 use k8s_device_plugin_dra::ClaimResolver;
 use k8s_device_plugin_dra::DeviceMetadataOptions;
 use k8s_device_plugin_dra::DraPluginService;
 use k8s_device_plugin_dra::DraRegistrationServer;
+use k8s_device_plugin_dra_controller::ResourceClaimExt as _;
 use k8s_device_plugin_dra_core::ClaimPreparer;
 use k8s_device_plugin_dra_core::ClaimRef;
 use k8s_device_plugin_dra_core::DriverName;
@@ -15,6 +18,7 @@ use k8s_device_plugin_proto::dra;
 use super::*;
 
 struct Endpoint {
+    slot: FabricSlot,
     client: kube::Client,
 }
 
@@ -46,27 +50,26 @@ impl Endpoint {
         if current.metadata.uid.as_ref() != Some(&claim.uid)
             || current.metadata.name.as_ref() != Some(&claim.name)
             || current.metadata.deletion_timestamp.is_some()
-            || !allocated(&current)
+            || !self.slot.allocated(&current)
         {
             return Err(unavailable());
         }
         let backend = Backend::read(&self.client)
             .await
             .map_err(|_| unavailable())?;
-        let State::Active(owner) = backend.state() else {
-            return Err(unavailable());
-        };
-        if !owner.matches(&current)
-            || marker(&current, &backend).map_err(|_| unavailable())? != Marker::Ready
+        if !self
+            .slot
+            .ready(&current, &backend)
+            .map_err(|_| unavailable())?
         {
             return Err(unavailable());
         }
         let latest = read().await?;
-        if !owner.matches(&latest)
-            || latest.metadata.deletion_timestamp.is_some()
-            || !allocated(&latest)
-            || latest.allocation() != current.allocation()
-            || marker(&latest, &backend).map_err(|_| unavailable())? != Marker::Ready
+        if latest.allocation() != current.allocation()
+            || !self
+                .slot
+                .ready(&latest, &backend)
+                .map_err(|_| unavailable())?
         {
             return Err(unavailable());
         }
@@ -105,7 +108,14 @@ pub(super) fn service(
     options: DeviceMetadataOptions,
 ) -> io::Result<DraPluginService> {
     let resolver = ClaimResolver::new(client.clone(), driver.clone());
-    DraPluginService::new(resolver, Endpoint { client }).with_device_metadata(driver, options)
+    DraPluginService::new(
+        resolver,
+        Endpoint {
+            client,
+            slot: fabric(NodeOperations::Required)?,
+        },
+    )
+    .with_device_metadata(driver, options)
 }
 
 pub(super) async fn run(client: kube::Client) -> io::Result<()> {

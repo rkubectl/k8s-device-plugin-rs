@@ -1,11 +1,14 @@
 # Shared fabric example
 
-[One named claim](workload.yaml) gives two Pods on different workers the
+[One named claim](workload/workload.yaml) gives two Pods on different workers the
 same simulated fabric ID. The controller advertises one exclusive slot
 accessible to nodes labelled `fabric.example.com/island=a`. A second claim
 must wait until Kubernetes releases that slot.
 
-The example exposes a read-only identity file. It supplies no network
+Both modes use the [same fenced lifecycle](../../../dra-fabric/README.md).
+The default `controller` and `node` roles expose a read-only identity file.
+The [controller-only mode](#controller-only-walkthrough) requires no local
+attachment and exposes no file. The simulation supplies no network
 interface, traffic isolation, card capacity accounting or credentials.
 Treat the ID as public. Use only a disposable, trusted test cluster.
 
@@ -28,7 +31,7 @@ Treat the ID as public. Use only a disposable, trusted test cluster.
    A conflict or lost response starts another pass with fresh reads.
    Before the marker is stored a changed claim revision burns the unused
    reservation. Afterward, changes to consumers leave the epoch intact.
-4. Each [node](node.rs) checks the ready claim, the active backend owner
+4. In the default mode each [node](node.rs) checks the ready claim, the active backend owner
    and epoch, then rereads the claim before returning prepared devices.
    The [metadata adapter](../../../docs/dra-container-metadata.md) mounts
    `metadata.uid` and reuses its local journal on restart. A worker that
@@ -129,7 +132,7 @@ consumer exited, while the old claim still existed. See the
 [original v1.37.0 test sequence](../../../docs/dra-design.md#shared-fabric-attachment-on-kubernetes-1370)
 and [its results](../../../docs/validation/5gmb-2026-12-18.json).
 
-### Controller-only follow-up
+## Controller-only walkthrough
 
 The 1.37 bindings expose `skipNodeOperations` on both the slice and the
 allocation result. The default v1.37.0 API server accepted a separate
@@ -138,14 +141,53 @@ dry-run slice but dropped `skipNodeOperations: ["*"]`.
 defaults on in 1.38. The [kubelet checks each driver's allocated devices](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/cm/dra/claiminfo.go#L86-L138)
 before skipping an operation.
 
-Test this separately with a dedicated driver name, one independently
-published slice and no node plugin. Check worker support and confirm
-`["*"]` survives on the stored slice and the claim's allocation result.
-Require two Ready Pods on different workers sharing the named claim,
-then drain both and verify release. Use a workload that needs no local
-mount. The participants here read CDI metadata supplied by the plugin.
+Use a fresh, trusted cluster with two eligible workers, no registered
+`fabric.example.com` plugin, and support for the feature on the API server,
+scheduler and both kubelets. Build the same example with schema 1.37 and
+load its image as described below. Use dedicated namespaces. Never apply
+both modes together or switch modes with outstanding claims.
 
-## Disposable cluster walkthrough
+From `dra/examples/shared_fabric`, with an isolated kubeconfig, set the
+two worker names. The [driver overlay](controller-only/driver/kustomization.yaml)
+removes the DaemonSet and its service account and permissions. The
+[workload overlay](controller-only/workload/kustomization.yaml) changes
+only the command that reads the CDI file. The example image contains both
+roles. Applications using only the fabric and controller libraries can
+omit the kubelet dependencies entirely.
+
+```sh
+set -eu
+kubectl label nodes "${WORKER_A:?}" "${WORKER_B:?}" fabric.example.com/island=a
+kubectl create namespace fabric-system
+kubectl create -f backend.yaml
+kubectl apply -k controller-only/driver
+kubectl -n fabric-system rollout status deployment/controller --timeout=120s
+for attempt in $(seq 1 30); do
+  if kubectl get resourceslices --field-selector spec.driver=fabric.example.com -o json |
+    jq -e '(.items | length) == 1' >/dev/null; then break; fi
+  sleep 1
+done
+kubectl get resourceslices --field-selector spec.driver=fabric.example.com -o json |
+  jq -e '(.items | length) == 1 and .items[0].spec.skipNodeOperations == ["*"]'
+kubectl apply -k controller-only/workload
+kubectl -n fabric-example rollout status deployment/participants --timeout=120s
+kubectl -n fabric-example get resourceclaim shared -o json |
+  jq -e '(.status.reservedFor | length) == 2 and
+    [.status.allocation.devices.results[].skipNodeOperations] == [["*"]]'
+kubectl -n fabric-example get pods -l app=fabric-participant -o json |
+  jq -e '(.items | length) == 2 and
+    ([.items[].spec.nodeName] | unique | length) == 2 and
+    all(.items[]; any(.status.conditions[]; .type == "Ready" and .status == "True"))'
+```
+
+The controller probes each skip-all write with a dry run and verifies
+the persisted response. It rejects a missing or partial skip policy on
+the allocation. Inspect controller logs on failure. Follow [retirement](#retirement)
+with `controller-only/driver` in place of `k8s` for final deletion. The
+plugin-free path has mock and manifest checks. Live two-worker acceptance
+is pending a qualified cluster.
+
+## Disposable cluster walkthrough with a node plugin
 
 Use Kubernetes 1.36 or 1.37 with device binding conditions, claim device
 status and CDI enabled. Start with two clean workers and dedicated names
@@ -187,7 +229,7 @@ kubectl -n fabric-system get configmap fabric-slot -o yaml
 kubectl -n fabric-system rollout status deployment/controller --timeout=120s
 kubectl -n fabric-system rollout status daemonset/node --timeout=120s
 kubectl get resourceslices --field-selector spec.driver=fabric.example.com -o yaml
-kubectl apply -f workload.yaml
+kubectl apply -k workload
 kubectl -n fabric-example rollout status deployment/participants --timeout=120s
 kubectl -n fabric-example get pods -o wide
 kubectl -n fabric-example get resourceclaim shared -o yaml

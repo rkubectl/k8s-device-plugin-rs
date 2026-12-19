@@ -39,6 +39,7 @@ k8s-device-plugin-dra-controller.workspace = true
 
 
 [dev-dependencies]
+k8s-device-plugin-dra-fabric.workspace = true
 async-trait.workspace = true
 http.workspace = true
 http-body-util.workspace = true

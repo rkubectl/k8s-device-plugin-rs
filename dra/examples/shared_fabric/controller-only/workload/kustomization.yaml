@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../workload
+patches:
+  - target:
+      kind: Deployment
+      name: participants
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/args
+        value: ["exec sleep 86400"]

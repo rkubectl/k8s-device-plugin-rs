@@ -41,6 +41,7 @@ pub use pool_status::PoolStatusClient;
 pub use pool_status::PoolStatusError;
 pub use pool_status::PoolStatusQuery;
 pub use resourceslice::ClusterAccess;
+pub use resourceslice::NodeOperations;
 pub use resourceslice::ResourceSlicePublishTrigger;
 pub use resourceslice::ResourceSlicePublisher;
 

@@ -33,3 +33,18 @@ Use [`KubeClientExt`] for scoped claim queries, [`ResourceClaimExt`] for
 schema-independent allocation access and [`ClaimDeviceStatusPublisher`]
 for driver-owned status. Binding conditions must be satisfiable before
 Pod binding. Waiting for node preparation at that point deadlocks.
+
+## Optional kubelet operations
+
+Cluster publishers default to [`NodeOperations::Required`]. Opt in with
+`publisher.with_node_operations(NodeOperations::SkipAll)?` only when the
+workload needs no local attachment. Use 1.37 bindings and verify
+`DRAOptionalNodeOperations` support across the API server, scheduler and
+eligible kubelets. The default 1.37 feature configuration drops this field.
+
+Each changed slice is checked with a server dry run before the actual
+skip-all write. The publisher also checks the write response. A dry run
+cannot guarantee the outcome of the following write or prove worker
+support. Check [`NodeOperations::matches`] against every allocation result
+for the driver before provisioning. Drain and withdraw before changing
+modes. The scheduler copies the policy at allocation time.

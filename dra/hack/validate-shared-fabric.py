@@ -379,7 +379,7 @@ class Fabric:
             "Missing binding conditions",
         )
         self.stop_controller()
-        self.k("apply", "-f", FIXTURE / "workload.yaml")
+        self.k("apply", "-k", FIXTURE / "workload")
         pending = until("Waiting for both unbound reservations", self.binding)
         self.k("scale", "deployment/controller", "--replicas=1", ns=SYSTEM)
         before = until("Checking two mounted identities", lambda: self.attachment("shared", 2))

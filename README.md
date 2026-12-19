@@ -25,6 +25,7 @@ callers using standard OS paths should follow the
 | `test` | Shared test-only helpers (mock kubelet registration server, mock device-plugin client) used by `lib`'s integration tests. |
 | `dra-core` | Transport-independent DRA backend contracts, inventory, quantities, validation and resource-health reporting. |
 | [`dra-controller`](dra-controller/README.md) | Kubernetes inventory publication, claim access and status updates without a kubelet runtime. |
+| [`dra-fabric`](dra-fabric/README.md) | Shared fabric allocation, fencing and readiness with optional node attachment. |
 | `dra` | Node runtime for registration and kubelet claim preparation. Re-exports the controller APIs. See the [crate guide](dra/README.md) and [Phase 1 design](docs/dra-design.md). |
 | `example` | A complete, deployable plugin built on `StaticDevicePlugin`, with a `Dockerfile` and K8s manifests — see [Deploying a real plugin](#deploying-a-real-plugin). |
 

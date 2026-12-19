@@ -10,6 +10,7 @@ trap 'exit 1' HUP INT TERM
 
 facade_path=$(printf '%s' "$repo_root/k8s-device-plugin" | jq -Rs .)
 dra_core_path=$(printf '%s' "$repo_root/dra-core" | jq -Rs .)
+fabric_path=$(printf '%s' "$repo_root/dra-fabric" | jq -Rs .)
 controller_path=$(printf '%s' "$repo_root/dra-controller" | jq -Rs .)
 dra_path=$(printf '%s' "$repo_root/dra" | jq -Rs .)
 test_path=$(printf '%s' "$repo_root/test" | jq -Rs .)
@@ -103,11 +104,15 @@ done
 # Isolated graphs ensure the combined facade consumer above cannot hide a
 # missing direct dependency or a feature selected by another library.
 for schema in v1_36 v1_37; do
-    for mode in core controller runtime facade-dra; do
+    for mode in core controller fabric runtime facade-dra; do
         case "$mode" in
             core)
                 dependency="k8s-device-plugin-dra-core = { path = $dra_core_path }"
                 source='let _ = std::mem::size_of::<k8s_device_plugin_dra_core::ResourceHealthReport>();'
+                ;;
+            fabric)
+                dependency="k8s-device-plugin-dra-fabric = { path = $fabric_path }"
+                source='let _ = k8s_device_plugin_dra_fabric::FabricSlot::new("fabric.example.com".parse().unwrap(), "pool".parse().unwrap(), "device".parse().unwrap(), "default", "fabric", k8s_device_plugin_dra_fabric::NodeOperations::Required).unwrap();'
                 ;;
             controller)
                 dependency="k8s-device-plugin-dra-controller = { path = $controller_path }"
@@ -126,7 +131,7 @@ k8s-device-plugin-dra-core = { path = $dra_core_path }"
         case "$mode" in
             runtime) runtime_crate=k8s_device_plugin_dra; claim_crate=k8s_device_plugin_dra_core ;;
             facade-dra) runtime_crate=k8s_device_plugin; claim_crate=k8s_device_plugin ;;
-            core|controller) runtime_crate= ;;
+            core|controller|fabric) runtime_crate= ;;
         esac
         if [ -n "$runtime_crate" ]; then
             source="$source async fn remove(p: &$runtime_crate::ClaimDeviceStatusPublisher, c: &$claim_crate::ClaimRef, k: $runtime_crate::ClaimDeviceStatusKey) -> Result<$runtime_crate::ClaimDeviceStatusPublishOutcome, $runtime_crate::ClaimDeviceStatusError> { p.remove(c, [k]).await } let _ = remove;"
@@ -149,10 +154,10 @@ $dependency
 MANIFEST
         printf 'fn main() { %s }\n' "$source" > src/main.rs
         cargo check
-        if [ "$mode" = controller ]; then
+        if [ "$mode" = controller ] || [ "$mode" = fabric ]; then
             cargo tree --locked --edges normal,build --prefix none > controller.tree
             if grep -E '^(tonic|k8s-device-plugin-(proto|dra)) v' controller.tree; then
-                echo "Controller pulled in the kubelet stack" >&2
+                echo "$mode pulled in the kubelet stack" >&2
                 exit 1
             fi
         fi

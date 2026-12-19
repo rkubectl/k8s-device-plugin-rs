@@ -322,14 +322,15 @@ publisher IDs and disjoint pool names for different access domains.
   drain allocations, reconcile an empty map and verify removal before
   retiring its credentials.
 
-This API only advertises inventory. It neither registers a kubelet plugin
-nor suppresses kubelet preparation. Supply the node service separately when
-required. Use [binding conditions](../docs/dra-binding-conditions.md) only
+The default policy requires a separately registered node service. An
+explicit [skip-all policy](../dra-controller/README.md#optional-kubelet-operations)
+supports centrally provisioned resources on capable clusters. Use [binding conditions](../docs/dra-binding-conditions.md) only
 for provisioning that can finish before Pod binding. Waiting for the node
 preparer there would deadlock.
 
-The [shared fabric example](examples/shared_fabric/README.md) pairs a
-controller with a node service. Two Pods on different workers reference
+The [shared fabric example](examples/shared_fabric/README.md) uses
+[`dra-fabric`](../dra-fabric/README.md) for both deployment modes.
+By default it pairs a controller with a node service. Two Pods on different workers reference
 one named claim. The controller stores a separate allocation epoch in a
 dedicated ConfigMap and claim device status before binding. Nodes read the
 claim and that named ConfigMap to verify ownership before exposing the
@@ -624,7 +625,7 @@ terminated instance.
 ### Validation checklist
 
 ```sh
-cargo test --locked -p k8s-device-plugin-dra --all-targets
+cargo test --locked -p k8s-device-plugin-dra-controller -p k8s-device-plugin-dra-fabric -p k8s-device-plugin-dra --all-targets
 container build -f dra/Dockerfile -t k8s-device-plugin-dra-example .
 kubectl apply -k dra/k8s
 KUBE_CONTEXT=<context> dra/hack/e2e-smoke.sh

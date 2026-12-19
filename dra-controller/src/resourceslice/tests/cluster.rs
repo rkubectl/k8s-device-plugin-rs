@@ -442,3 +442,71 @@ async fn missing_version_or_uid_prevents_replacement() {
         );
     }
 }
+
+#[tokio::test]
+async fn skip_all_requires_cluster_publication_and_a_supported_schema() {
+    let (local, _) = mock_publisher(fabric());
+    assert!(local.with_node_operations(NodeOperations::SkipAll).is_err());
+    let (client, _) = mock_kube_client();
+    let cluster = ResourceSlicePublisher::for_cluster(
+        client,
+        "example.com".parse().unwrap(),
+        "fabric/a",
+        island(),
+        fabric(),
+    )
+    .unwrap()
+    .with_node_operations(NodeOperations::SkipAll);
+    k8s_openapi::k8s_if_le_1_36! {
+        assert!(cluster.unwrap_err().to_string().contains("schema 1.37"));
+    }
+    k8s_openapi::k8s_if_ge_1_37! {
+        cluster.unwrap();
+    }
+}
+
+k8s_openapi::k8s_if_ge_1_37! {
+    #[tokio::test(start_paused = true)]
+    async fn skip_all_checks_dry_run_and_stored_policy_on_create_and_replace() {
+        for replacing in [false, true] {
+            for drop_at in [Some(true), Some(false), None] {
+                let (client, mut handle) = mock_kube_client();
+                let publisher = ResourceSlicePublisher::for_cluster(
+                    client, "example.com".parse().unwrap(), "fabric/a", island(), fabric(),
+                ).unwrap().with_node_operations(NodeOperations::SkipAll).unwrap();
+                let list = if replacing { vec![published_slot().await] } else { vec![] };
+                let server = async {
+                    respond(&mut handle, 200, &resource_slice_list(list)).await;
+                    for dry in [true, false] {
+                        let (request, send) = handle.next_request().await.unwrap();
+                        assert_eq!(request.method(), if replacing { "PUT" } else { "POST" });
+                        assert_eq!(request.uri().query().unwrap_or_default().contains("dryRun=All"), dry);
+                        let mut body = request_body_json(request).await;
+                        assert_eq!(body["spec"]["skipNodeOperations"], json::json!(["*"]));
+                        assert_eq!(body["spec"]["pool"]["generation"], if replacing { 2 } else { 1 });
+                        if replacing {
+                            assert_eq!(body["metadata"]["resourceVersion"], "8");
+                        }
+                        if drop_at == Some(dry) {
+                            body["spec"].as_object_mut().unwrap().remove("skipNodeOperations");
+                        }
+                        send.send_response(http::Response::new(client::Body::from(
+                            json::to_vec(&body).unwrap(),
+                        )));
+                        if drop_at == Some(dry) {
+                            break;
+                        }
+                    }
+                };
+                let (_, result) = tokio::time::timeout(Duration::from_secs(3), async {
+                    tokio::join!(server, publisher.publish_once())
+                }).await.unwrap();
+                if drop_at.is_some() {
+                    assert!(result.unwrap_err().to_string().contains("spec.skipNodeOperations"));
+                } else {
+                    result.unwrap();
+                }
+            }
+        }
+    }
+}

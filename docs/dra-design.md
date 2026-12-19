@@ -403,6 +403,29 @@ Retain `maxSurge: 0` for all of these gates. A
 target kubelet's seamless-upgrade behavior must be demonstrated with the real
 driver before allowing a surge rollout.
 
+## Shared fabric deployment modes
+
+The [fabric library](../dra-fabric/README.md) depends on the controller
+and core crates. Both modes use the same slot, named claim, pending and
+active epochs, binding conditions and guarded release. The controller
+can provision an island before binding. It cannot assume that every
+participant has a final node assignment at this point. The node runtime
+can subsequently verify membership and prepare a local endpoint.
+
+A selector describes an eligible island. It cannot express arbitrary
+pairwise reachability, reserve per-worker card capacity or ensure balanced
+placement. For disjoint islands give each writer a unique pool and
+selector. Overlapping capacity needs explicit accounting before it can
+be advertised safely.
+
+If the application needs collective startup, coordinate after binding.
+Each participant must report membership for the current epoch. A separate
+barrier must define the expected participants, handle replacement and
+timeout, and reject stale arrivals. A Pod readiness gate alone cannot
+prevent the application process from starting. Waiting for node preparation
+in a pre-binding condition deadlocks. These guarantees remain outside the
+single-slot contract.
+
 ## Cluster validation
 
 ### Shared fabric slot on Kubernetes 1.37.0

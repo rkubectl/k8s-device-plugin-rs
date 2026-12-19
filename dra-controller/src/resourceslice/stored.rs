@@ -121,6 +121,11 @@ fn changed_fields(
     stored: &resourcev1::ResourceSliceSpec,
 ) -> String {
     let mut fields = BTreeSet::new();
+    k8s_openapi::k8s_if_ge_1_37! {
+        if desired.skip_node_operations != stored.skip_node_operations {
+            fields.insert("spec.skipNodeOperations");
+        }
+    }
     if desired.node_selector != stored.node_selector {
         fields.insert("spec.nodeSelector");
     }

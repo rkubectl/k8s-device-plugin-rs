@@ -13,6 +13,7 @@ use counters::consumptions_to_wire;
 use counters::counter_sets_to_wire;
 use counters::validate_counter_references;
 pub use scope::ClusterAccess;
+pub use scope::NodeOperations;
 use scope::PublicationScope;
 use stored::DroppedFields;
 
@@ -333,9 +334,34 @@ impl ResourceSlicePublisher {
         Ok(Self::with_scope(
             client,
             driver_name,
-            PublicationScope::Cluster { writer, access },
+            PublicationScope::Cluster {
+                writer,
+                access,
+                operations: NodeOperations::Required,
+            },
             resource_pool,
         ))
+    }
+
+    /// Sets the node policy of a cluster publisher. Drain existing allocations
+    /// before changing policy. SkipAll probes each write with a server dry run.
+    ///
+    /// # Errors
+    ///
+    /// Rejects node-local publishers and schemas that cannot express the policy.
+    pub fn with_node_operations(mut self, policy: NodeOperations) -> kube::Result<Self> {
+        let PublicationScope::Cluster { operations, .. } = &mut self.scope else {
+            return Err(invalid_publication(
+                "node policy requires a cluster publisher",
+            ));
+        };
+        k8s_openapi::k8s_if_le_1_36! {
+            if policy == NodeOperations::SkipAll {
+                return Err(invalid_publication("skipNodeOperations requires schema 1.37 or later"));
+            }
+        }
+        *operations = policy;
+        Ok(self)
     }
 
     fn with_scope(
@@ -609,10 +635,9 @@ impl ResourceSlicePublisher {
         // A later slice may have lost fields. Check it before writing the first.
         self.check_previous_write(api, pool_name, &desired, existing, generation)
             .await?;
-        let pp = api::PostParams::default();
         for (name, mut desired) in desired {
             desired.spec.pool.generation = generation;
-            let stored = if let Some(current) = existing.remove(&name) {
+            let replace = if let Some(current) = existing.remove(&name) {
                 // Keeping the generation means every normalized spec already matches.
                 if current.spec.pool.generation == generation
                     && current.owner_references() == desired.owner_references()
@@ -621,14 +646,42 @@ impl ResourceSlicePublisher {
                 }
                 self.scope
                     .prepare_replacement(&mut desired, current.metadata)?;
-                let stored = api.replace(&name, &pp, &desired).await?;
-                pass.updated += 1;
-                stored
+                true
             } else {
-                let stored = api.create(&pp, &desired).await?;
-                pass.created += 1;
-                stored
+                false
             };
+            let write = async |dry_run| {
+                let params = api::PostParams {
+                    dry_run,
+                    ..default()
+                };
+                if replace {
+                    api.replace(&name, &params, &desired).await
+                } else {
+                    api.create(&params, &desired).await
+                }
+            };
+            if matches!(
+                self.scope,
+                PublicationScope::Cluster {
+                    operations: NodeOperations::SkipAll,
+                    ..
+                }
+            ) {
+                let probe = write(true).await?;
+                self.scope.verify_stored_owner(pool_name, &name, &probe)?;
+                if let Some(dropped) =
+                    DroppedFields::detect(name.clone(), desired.spec.clone(), probe)
+                {
+                    return Err(dropped.error(pool_name));
+                }
+            }
+            let stored = write(false).await?;
+            if replace {
+                pass.updated += 1;
+            } else {
+                pass.created += 1;
+            }
             self.scope.verify_stored_owner(pool_name, &name, &stored)?;
             if let Some(dropped) = DroppedFields::detect(name, desired.spec, stored) {
                 let error = dropped.error(pool_name);

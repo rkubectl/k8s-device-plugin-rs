@@ -14,11 +14,42 @@ pub enum ClusterAccess {
     NodeSelector(corev1::NodeSelector),
 }
 
+/// Kubelet operations for all devices published together.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum NodeOperations {
+    /// Prepare and unprepare through the node plugin.
+    #[default]
+    Required,
+    /// Skip all operations. Requires DRAOptionalNodeOperations on the cluster.
+    SkipAll,
+}
+
+impl NodeOperations {
+    /// Checks the scheduler's copy of the policy, including the default when absent.
+    #[must_use]
+    pub fn matches(self, result: &resourcev1::DeviceRequestAllocationResult) -> bool {
+        k8s_openapi::k8s_if_ge_1_37! {
+            let skipped = result.skip_node_operations.as_deref().unwrap_or_default();
+            let matches = match self {
+                Self::Required => skipped.is_empty(),
+                Self::SkipAll => matches!(skipped, [op] if op == "*"),
+            };
+        }
+        k8s_openapi::k8s_if_le_1_36! {
+            let _ = result;
+            let matches = self == Self::Required;
+        }
+        matches
+    }
+}
+
 pub(super) enum PublicationScope {
     Node(NodeName),
     Cluster {
         writer: String,
         access: ClusterAccess,
+        operations: NodeOperations,
     },
 }
 
@@ -111,7 +142,16 @@ impl PublicationScope {
     ) -> kube::Result<resourcev1::ResourceSlice> {
         let mut slice = resourcev1::ResourceSlice::default();
         match self {
-            Self::Cluster { writer, access } => {
+            Self::Cluster {
+                writer,
+                access,
+                operations,
+            } => {
+                if *operations == NodeOperations::SkipAll {
+                    k8s_openapi::k8s_if_ge_1_37! {
+                        slice.spec.skip_node_operations = Some(vec!["*".into()]);
+                    }
+                }
                 slice
                     .annotations_mut()
                     .insert(WRITER_ANNOTATION.into(), writer.clone());
