@@ -116,6 +116,11 @@ impl DraPluginService {
 
     /// Enables standard beta container metadata. No files are written until a
     /// claim is prepared. Existing health configuration remains in effect.
+    ///
+    /// # Errors
+    ///
+    /// The driver name must match the resolver and start with a letter for
+    /// use as a CDI vendor. Invalid metadata directories also return an error.
     pub fn with_device_metadata(
         mut self,
         driver_name: DriverName,

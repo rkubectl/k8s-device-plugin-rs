@@ -430,6 +430,22 @@ fn wire_request_names_deduplicate_base_names_and_preserve_all_requests() {
 }
 
 #[tokio::test]
+async fn metadata_allows_digits_after_the_initial_vendor_letter() {
+    let (client, _) = mock_kube_client();
+    let enable = |name: &str| {
+        let driver = name.parse::<DriverName>().unwrap();
+        let resolver = ClaimResolver::new(client.clone(), driver.clone());
+        DraPluginService::new(resolver, FakeClaimPreparer::default())
+            .with_device_metadata(driver, DeviceMetadataOptions::v1beta1())
+    };
+    assert_eq!(
+        enable("0.example").unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    enable("gpu2.3d.example").unwrap();
+}
+
+#[tokio::test]
 async fn standalone_service_rejects_identity_changes_before_startup_or_metadata() {
     let (resolver, _) = mock_resolver();
     let service = DraPluginService::new(resolver, FakeClaimPreparer::default());

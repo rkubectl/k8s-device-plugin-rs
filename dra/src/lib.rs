@@ -244,6 +244,11 @@ impl DraPlugin {
 
     /// Enables read-only container metadata using an explicitly selected
     /// protocol. The default lifecycle creates no metadata artifacts.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid metadata directories or a driver name
+    /// starting with a digit. Metadata uses the driver name as its CDI vendor.
     pub fn with_device_metadata(mut self, options: DeviceMetadataOptions) -> io::Result<Self> {
         self.service = self
             .service

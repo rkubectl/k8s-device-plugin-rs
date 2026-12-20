@@ -61,6 +61,16 @@ pub(crate) struct MetadataRuntime {
 
 impl MetadataRuntime {
     pub fn new(driver: DriverName, options: DeviceMetadataOptions) -> io::Result<Self> {
+        // DriverName already enforces DNS syntax. CDI uses the entire driver
+        // as the vendor in <driver>/metadata and requires a leading letter.
+        if !driver.as_bytes()[0].is_ascii_alphabetic() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "device metadata uses {driver} as its CDI vendor, which must start with a letter"
+                ),
+            ));
+        }
         let default = Utf8Path::new(dra::KUBELET_PLUGINS_PATH).join(driver.as_str());
         let (local, host) = options
             .plugin_directories

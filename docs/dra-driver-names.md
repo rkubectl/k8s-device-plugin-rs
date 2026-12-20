@@ -42,9 +42,12 @@ results and opaque configuration exactly. Folding case could pass another
 driver's devices or settings to the local backend.
 
 The [metadata adapter](../dra/src/metadata.rs) uses the driver as the
-vendor in `<driver>/metadata=<id>`. The CDI v1.0.1 reference
-[parser](https://github.com/cncf-tags/container-device-interface/blob/v1.0.1/pkg/parser/parser.go#L115-L166)
-accepts either case but requires a leading letter. Its
+vendor in `<driver>/metadata=<id>`. The [CDI 0.8 specification](https://github.com/cncf-tags/container-device-interface/blob/v0.8.0/SPEC.md#L179-L186)
+describes a DNS subdomain prefix. The reference parsers in
+[v0.8.0](https://github.com/cncf-tags/container-device-interface/blob/v0.8.0/pkg/parser/parser.go#L115-L166)
+and [v1.0.1](https://github.com/cncf-tags/container-device-interface/blob/v1.0.1/pkg/parser/parser.go#L115-L166)
+also require a leading letter. The
 [cache](https://github.com/cncf-tags/container-device-interface/blob/v1.0.1/pkg/cdi/cache.go#L343-L349)
-looks up the exact qualified name. A digit-leading driver name can pass
-`DriverName` validation and still fail as a CDI vendor.
+looks up the exact qualified name. The metadata builder rejects a
+digit-leading driver name at configuration time and preserves the spelling
+of accepted names. This check leaves `DriverName` validation unchanged.

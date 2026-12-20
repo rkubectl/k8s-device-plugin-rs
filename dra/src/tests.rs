@@ -853,6 +853,26 @@ async fn dra_constructors_reject_invalid_or_mismatched_driver_identity() {
 }
 
 #[tokio::test]
+async fn digit_leading_driver_only_fails_when_enabling_metadata() {
+    let (client, _) = mock_kube_client();
+    let driver = StaticDraDriver {
+        name: "3d.example.com".parse().unwrap(),
+        pool: "pool".parse().unwrap(),
+        devices: vec![],
+    };
+    let plugin =
+        DraPlugin::new(client, driver.name.clone(), "node".parse().unwrap(), driver).unwrap();
+    assert_eq!(plugin.driver_name.as_str(), "3d.example.com");
+
+    let error = plugin
+        .with_device_metadata(DeviceMetadataOptions::v1beta1())
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("3d.example.com"));
+    assert!(error.to_string().contains("CDI vendor"));
+}
+
+#[tokio::test]
 async fn registration_failure_aborts_the_already_bound_plugin_service() {
     let (client, _) = mock_kube_client();
     let directory = Utf8TempDir::new().unwrap();

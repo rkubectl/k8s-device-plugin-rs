@@ -33,6 +33,14 @@ empty or unsupported version list. The same builder composes with
 `DraPlugin::with_resource_health`. The unified crate re-exports
 `DeviceMetadataOptions` and the new pure-core wrapper.
 
+Both `DraPlugin::with_device_metadata` and `DraPluginService::with_device_metadata`
+use the driver name as the [CDI vendor](dra-driver-names.md#implications-for-drivers).
+They return `io::ErrorKind::InvalidInput` before startup if the name starts
+with a digit. For example, `gpu2.3d.example` works, while `3d.example`
+remains usable with metadata disabled. If you already use a digit-leading
+name with metadata, drain existing claims with the old driver before
+changing the name. A new identity cannot clean up the old driver's journals.
+
 When enabled, the service calls `ClaimPreparer::prepare_with_metadata` once
 for the whole batch. Its default calls `prepare` once and wraps the existing
 results with empty attributes, exposing identity only. Empty device results
