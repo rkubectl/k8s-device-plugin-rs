@@ -154,8 +154,14 @@ changes:
    ready.
 
 Parse driver and node identities before constructing DRA runtime objects.
-Driver names are DNS subdomains limited to 63 bytes; node names are DNS
-subdomains limited to 253 bytes. `DraPlugin` checks that its name agrees with
+Driver names are lowercase DNS subdomains limited to 63 bytes. Node names
+are DNS subdomains limited to 253 bytes. Kubernetes preserves case in
+`spec.driver`, so changing the spelling can select a different driver.
+Use a name starting with a letter when enabling container metadata because
+the driver name also serves as the CDI vendor. See [driver name
+compatibility](../docs/dra-driver-names.md).
+
+`DraPlugin` checks that its name agrees with
 `DraDriver::driver_name()`. Standalone resolvers and publishers require the same
 validated driver identity. Custom-path liveness probes also require the
 expected driver name and verify both that name and the advertised DRA service.

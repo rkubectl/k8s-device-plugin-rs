@@ -113,13 +113,15 @@ async fn resolve_scopes_opaque_configs_to_the_driver_and_each_allocation_request
                         { "driver": "example.com", "pool": "pool", "device": "widget-0", "request": "widget/preferred" },
                         { "driver": "example.com", "pool": "pool", "device": "widget-1", "request": "ordinary" },
                         { "driver": "example.com", "pool": "pool", "device": "widget-2", "request": "" },
-                        { "driver": "foreign.example.com", "pool": "pool", "device": "widget-3", "request": "widget/preferred" }
+                        { "driver": "foreign.example.com", "pool": "pool", "device": "widget-3", "request": "widget/preferred" },
+                        { "driver": "Example.com", "pool": "pool", "device": "widget-4", "request": "widget/preferred" }
                     ],
                     "config": [
                         default,
                         exact,
                         config("FromClass", &["widget/other"], "example.com", "wrong-subrequest"),
                         config("FromClaim", &[], "foreign.example.com", "wrong-driver"),
+                        config("FromClaim", &[], "Example.com", "different-case"),
                         parent,
                         wildcard,
                         ordinary
