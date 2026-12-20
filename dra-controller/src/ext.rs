@@ -6,6 +6,19 @@ use super::*;
 pub trait KubeClientExt {
     fn nodes(&self) -> api::Api<corev1::Node>;
 
+    /// Selects Pods in one namespace, for example
+    /// `client.pods("fabric-example").get("member-a").await`.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Centralized namespaced API factory"
+    )]
+    fn pods(&self, namespace: &str) -> api::Api<corev1::Pod>
+    where
+        Self: Clone + Into<kube::Client>,
+    {
+        api::Api::namespaced(self.clone().into(), namespace)
+    }
+
     /// Selects ConfigMaps in one namespace, for example
     /// `client.config_maps("fabric-system").get("fabric-slot").await`.
     #[expect(
@@ -159,8 +172,23 @@ impl TimeExt for metav1::Time {
 #[cfg(test)]
 mod tests {
     use k8s_device_plugin_test::kube_mock::mock_kube_client;
+    use k8s_device_plugin_test::kube_mock::respond;
 
     use super::*;
+
+    #[tokio::test]
+    async fn reads_a_named_pod_in_one_namespace() {
+        let (client, mut handle) = mock_kube_client();
+        let pods = client.pods("fabric-example");
+        let pod = corev1::Pod::default();
+        let (request, result) = tokio::join!(respond(&mut handle, 200, &pod), pods.get("member-a"));
+        assert_eq!(request.method(), http::Method::GET);
+        assert_eq!(
+            request.uri().path(),
+            "/api/v1/namespaces/fabric-example/pods/member-a"
+        );
+        assert_eq!(result.unwrap(), pod);
+    }
 
     #[tokio::test]
     async fn config_maps_require_a_namespace() {

@@ -12,6 +12,10 @@ attachment and exposes no file. The simulation supplies no network
 interface, traffic isolation, card capacity accounting or credentials.
 Treat the ID as public. Use only a disposable, trusted test cluster.
 
+The optional [collective workload](collective/README.md) holds application
+startup until two participants have checked the same allocation. The
+ordinary Deployment starts each participant independently.
+
 ## How it works
 
 1. The [controller](main.rs) publishes one copy of `island-a/slot-0` with

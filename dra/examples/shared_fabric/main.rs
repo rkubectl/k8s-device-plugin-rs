@@ -20,6 +20,7 @@ use k8s_device_plugin_dra_fabric::State;
 use backend::Backend;
 
 mod backend;
+mod collective;
 mod node;
 
 const DRIVER: &str = "fabric.example.com";
@@ -95,16 +96,26 @@ async fn controller(client: kube::Client, operations: NodeOperations) -> io::Res
 #[tokio::main]
 async fn main() -> io::Result<()> {
     tracing_subscriber::fmt().init();
+    let mut args = env::args().skip(1);
+    let role = args.next();
+    if let Some(command @ ("arrive" | "wait")) = role.as_deref() {
+        let operations = match args.next().as_deref() {
+            Some("required") => NodeOperations::Required,
+            Some("controller-only") => NodeOperations::SkipAll,
+            _ => return Err(io::Error::other("expected required or controller-only")),
+        };
+        return collective::run(command, operations).await;
+    }
     let client = kube::Client::try_default()
         .await
         .map_err(io::Error::other)?;
-    match env::args().nth(1).as_deref() {
+    match role.as_deref() {
         Some("controller") => controller(client, NodeOperations::Required).await,
         Some("controller-only") => controller(client, NodeOperations::SkipAll).await,
         Some("node") => node::run(client).await,
         Some("withdraw") => withdraw(client).await,
         _ => Err(io::Error::other(
-            "expected controller, controller-only, node or withdraw",
+            "expected controller, controller-only, node, arrive, wait or withdraw",
         )),
     }
 }

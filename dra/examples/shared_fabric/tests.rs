@@ -132,7 +132,7 @@ fn slot(counter: u64, state: json::Value) -> corev1::ConfigMap {
     }
 }
 
-fn active(uid: &str, counter: u64) -> corev1::ConfigMap {
+pub(super) fn active(uid: &str, counter: u64) -> corev1::ConfigMap {
     slot(
         counter,
         json::json!({"Active": {"namespace": NAMESPACE, "name": "shared", "uid": uid}}),
@@ -747,4 +747,10 @@ async fn controller_only_never_starts_reconciliation_without_server_support() {
             .to_string()
             .contains("skipNodeOperations")
     );
+}
+
+pub(super) async fn active_claim() -> resourcev1::ResourceClaim {
+    let mut fixture = Fixture::new(allocation("claim"));
+    fixture.acquire(200).await;
+    fixture.claim
 }

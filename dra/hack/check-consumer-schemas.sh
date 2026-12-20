@@ -69,6 +69,8 @@ fn main() {
     assert!(allocated.admin_access());
     let _: &[resourcev1::DeviceToleration] = allocated.tolerations();
     let (client, _handle) = k8s_device_plugin_test::kube_mock::mock_kube_client();
+    let _: kube::Api<k8s_openapi::api::core::v1::Pod> =
+        <kube::Client as k8s_device_plugin_dra_controller::KubeClientExt>::pods(&client, "default");
     let _: kube::Api<resourcev1::ResourceClaim> =
         <kube::Client as k8s_device_plugin::dra::KubeClientExt>::resource_claims(&client, &claim);
     let _: kube::Api<resourcev1::ResourceClaim> =

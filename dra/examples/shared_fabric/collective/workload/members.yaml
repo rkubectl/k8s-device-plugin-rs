@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: member-a
+  namespace: fabric-example
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: member-b
+  namespace: fabric-example

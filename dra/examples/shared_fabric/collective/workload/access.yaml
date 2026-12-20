@@ -1,0 +1,60 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: participant
+  namespace: fabric-example
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: read-pair
+  namespace: fabric-example
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    resourceNames: [member-a, member-b]
+    verbs: [get]
+  - apiGroups: [resource.k8s.io]
+    resources: [resourceclaims]
+    resourceNames: [shared]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: read-pair
+  namespace: fabric-example
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: read-pair
+subjects:
+  - kind: ServiceAccount
+    name: participant
+    namespace: fabric-example
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: read-pair-slot
+  namespace: fabric-system
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [fabric-slot]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: read-pair-slot
+  namespace: fabric-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: read-pair-slot
+subjects:
+  - kind: ServiceAccount
+    name: participant
+    namespace: fabric-example
