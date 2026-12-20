@@ -58,6 +58,13 @@ than duplicate an existing constructor.
 
 ## Validation
 
+Write substantial new validation tools in Rust. Small shell scripts are
+fine for straightforward command sequences. Keep existing Python tools
+until their next substantial change. For shared fabric validation, use
+the current runner for the Kubernetes 1.38 replay (`wtd6`), then verify
+the private Rust `xtask` against that baseline before retiring the Python
+runner and its tests (`qr2n`).
+
 Run `mise run ci` for formatting, strict Clippy, tests, tooling and independent
 consumer checks. Direct Cargo commands use
 `K8S_OPENAPI_ENABLED_VERSION=1.36` or `1.37` when OpenAPI is enabled; classic
