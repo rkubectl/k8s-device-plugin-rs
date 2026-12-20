@@ -68,3 +68,30 @@ kubectl -n fabric-example get resourceclaim shared -o json |
   jq -e '(.status.reservedFor | length)==0 and .status.allocation==null and (.status.devices | length)==0' &&
   kubectl delete -k "$pair" --ignore-not-found
 ```
+
+## Automated two-worker test
+
+Use the [isolated runner prerequisites](../README.md#repeatable-two-worker-test)
+and Mike Farah's yq v4 for either mode. Provide an archive containing the
+new init commands built with the 1.37 schema. From the workspace root run
+these commands sequentially.
+
+```sh
+python3 dra/hack/validate-shared-fabric.py --kubernetes-version v1.37.0 --collective target/fabric.tar
+python3 dra/hack/validate-shared-fabric.py --kubernetes-version v1.37.0 --collective --controller-only target/fabric.tar
+```
+
+Each run withholds member B until A times out, drains A, then starts a
+fresh A on the same claim. The runner restarts the controller while A
+waits and finally submits B. It checks the two arrival messages and
+application start timestamps, token isolation, permissions, mode-specific
+metadata, release and withdrawal. The timestamps are supporting evidence
+on these synchronized test VMs. The startup protocol uses identities and
+epochs, never a comparison of worker clocks.
+
+On 2026-12-20, [both Kubernetes 1.37.0 runs](../../../../docs/validation/zgoi-2026-12-20.json)
+passed on separate native arm64 clusters. In each mode, the first
+application started six seconds after the second arrival. Both runs
+ended with zero fabric slices. The simulated backend exercises startup
+and cleanup only. It cannot demonstrate hardware connectivity or traffic
+isolation.

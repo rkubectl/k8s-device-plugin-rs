@@ -251,6 +251,74 @@ def competitor(claim, deployment):
     ]
 
 
+def validate_init_access(spec, controller_only):
+    require(
+        spec["serviceAccountName"] == "participant"
+        and spec.get("automountServiceAccountToken") is False
+        and spec["restartPolicy"] == "Never",
+        "Unsafe participant credentials or restart policy",
+    )
+    [app] = spec["containers"]
+    require(not app.get("volumeMounts") and not app.get("envFrom"), "Application received credentials")
+    [arrival, waiter] = spec["initContainers"]
+    for container, name in ((arrival, "arrive"), (waiter, "wait")):
+        [mount] = container["volumeMounts"]
+        require(
+            container["name"] == name
+            and container["args"] == [name, "controller-only" if controller_only else "required"]
+            and mount["name"] == "api"
+            and mount["mountPath"] == "/var/run/secrets/kubernetes.io/serviceaccount"
+            and mount["readOnly"],
+            "Wrong init configuration",
+        )
+    require(
+        spec["resourceClaims"] == [{"name": "fabric", "resourceClaimName": "shared"}]
+        and arrival["resources"]["claims"] == app["resources"]["claims"] == [{"name": "fabric"}],
+        "Wrong collective claim",
+    )
+
+
+def arrival_status(pod, claim, backend):
+    statuses = {s["name"]: s["state"] for s in pod["status"].get("initContainerStatuses", [])}
+    done = statuses.get("arrive", {}).get("terminated")
+    if not done:
+        return None
+    require(done["exitCode"] == 0, "Arrival failed")
+    require(
+        json.loads(done["message"])
+        == {
+            "version": 1,
+            "podUid": uid(pod),
+            "node": pod["spec"]["nodeName"],
+            "claimUid": uid(claim),
+            "epoch": epoch(backend),
+        },
+        "Mismatched arrival",
+    )
+    return done["finishedAt"]
+
+
+def require_blocked(pod):
+    for status in pod["status"].get("containerStatuses", []):
+        require(
+            not status.get("started")
+            and not status.get("lastState")
+            and not status["restartCount"]
+            and "waiting" in status["state"],
+            "Application started before peer arrival",
+        )
+
+
+def verify_order(pods, claim, backend):
+    arrivals = {uid(p): arrival_status(p, claim, backend) for p in pods}
+    starts = {uid(p): p["status"]["containerStatuses"][0]["state"]["running"]["startedAt"] for p in pods}
+    require(
+        len(arrivals) == 2 and all(arrivals.values()) and max(arrivals.values()) <= min(starts.values()),
+        "Application started before both arrivals",
+    )
+    return {"arrived": arrivals, "started": starts}
+
+
 class Fabric:
     def __init__(self, cluster, workers, image, controller_only=False):
         self.cluster = cluster
@@ -276,7 +344,7 @@ class Fabric:
         return json.loads(self.k("get", resource, *args, "-o", "json", ns=ns))
 
     def create(self, obj):
-        self.k("create", "-f", "-", ns=obj["metadata"]["namespace"], input=json.dumps(obj))
+        self.k("create", "-f", "-", ns=obj["metadata"].get("namespace"), input=json.dumps(obj))
 
     def slices(self):
         return self.get("resourceslices", "--field-selector", f"spec.driver={DRIVER}")["items"]
@@ -314,20 +382,22 @@ class Fabric:
                 allowed = name == "fabric-slot" and (
                     account == "controller" or (verb == "get" and not self.controller_only)
                 )
-                try:
-                    answer = self.k(
-                        "auth",
-                        "can-i",
-                        verb,
-                        "configmaps/" + name,
-                        "--as=system:serviceaccount:fabric-system:" + account,
-                        ns=SYSTEM,
-                    )
-                except subprocess.CalledProcessError as exc:
-                    if exc.returncode != 1 or exc.stdout.strip() != "no":
-                        raise
-                    answer = "no"
-                require(answer == ("yes" if allowed else "no"), f"Unexpected {account} {verb} on {name}")
+                self.check_access(
+                    f"system:serviceaccount:{SYSTEM}:{account}",
+                    SYSTEM,
+                    verb,
+                    "configmaps/" + name,
+                    allowed,
+                )
+
+    def check_access(self, account, namespace, verb, resource, allowed):
+        try:
+            answer = self.k("auth", "can-i", verb, resource, "--as=" + account, ns=namespace)
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode != 1 or exc.stdout.strip() != "no":
+                raise
+            answer = "no"
+        require(answer == ("yes" if allowed else "no"), f"Unexpected {account} {verb} on {resource}")
 
     def worker_files(self):
         if not self.controller_only:
@@ -420,7 +490,7 @@ class Fabric:
             lambda: not self.get("pods", "-l", "app=fabric-controller", ns=SYSTEM)["items"],
         )
 
-    def provision(self):
+    def install(self):
         self.k("label", "nodes", *sorted(self.workers), LABEL + "=a")
         # Kustomize includes objects in two namespaces. Do not override them.
         if self.controller_only:
@@ -438,6 +508,10 @@ class Fabric:
             published["spec"]["devices"] == [{"name": SLOT["device"], **CONDITIONS}],
             "Missing binding conditions",
         )
+        return slices
+
+    def provision(self):
+        slices = self.install()
         self.stop_controller()
         self.k("apply", "-k", self.workload)
         pending = until("Waiting for both unbound reservations", self.binding)
@@ -579,6 +653,9 @@ class Fabric:
         self.k("delete", "pod/waiting-consumer")
         until("Checking worker cleanup", lambda: not any(self.worker_files().values()))
         self.k("delete", "resourceclaim/waiting", "deployment/participants")
+        self.withdraw(slices, active)
+
+    def withdraw(self, slices, active):
         self.k("delete", "deviceclass/" + DRIVER, ns=None)
         spec = self.get("deployment/controller", ns=SYSTEM)["spec"]["template"]["spec"]
         print("Stopping controller for withdrawal", file=sys.stderr, flush=True)
@@ -600,6 +677,153 @@ class Fabric:
         require(not self.slices(), "Withdrawal left advertised inventory")
         idle = self.backend()
         require(record(idle)["state"] == "Idle" and epoch(idle) == epoch(active), "Backend did not drain")
+
+    def participant_access(self):
+        account = f"system:serviceaccount:{WORK}:participant"
+        for ns, resource, names in (
+            (WORK, "pods", ["member-a", "member-b"]),
+            (WORK, "resourceclaims", ["shared"]),
+            (SYSTEM, "configmaps", ["fabric-slot"]),
+        ):
+            for name in names:
+                self.check_access(account, ns, "get", f"{resource}/{name}", True)
+            self.check_access(account, ns, "get", resource + "/other", False)
+            self.check_access(account, ns, "list", resource, False)
+            for verb in ("patch", "update", "delete"):
+                self.check_access(account, ns, verb, f"{resource}/{names[0]}", False)
+
+    def lone_member(self, timed_out=False):
+        pod = self.get("pod/member-a")
+        require_blocked(pod)
+        validate_init_access(pod["spec"], self.controller_only)
+        statuses = {s["name"]: s for s in pod["status"].get("initContainerStatuses", [])}
+        waiting = statuses.get("wait", {}).get("state", {})
+        if timed_out:
+            if pod["status"]["phase"] != "Failed":
+                return None
+            require(waiting["terminated"]["exitCode"] != 0, "Missing peer did not block startup")
+            logs = self.k("logs", "member-a", "-c", "wait")
+            require("collective startup timeout" in logs, "Unexpected failure while waiting for peer")
+            return uid(pod)
+        require(pod["status"]["phase"] != "Failed", "First member failed")
+        if "running" not in waiting:
+            return None
+        claim = self.get("resourceclaim/shared")
+        backend = self.backend()
+        validate_claim(claim, backend, self.controller_only)
+        require(
+            reservations(claim) == {uid(pod)} and arrival_status(pod, claim, backend),
+            "Wrong initial reservation or arrival",
+        )
+        return uid(pod), uid(claim), backend
+
+    def drain_pair(self, *pods):
+        self.k("delete", *pods)
+
+        def idle():
+            claim = self.get("resourceclaim/shared")
+            return (
+                not self.get("pods")["items"]
+                and not any(
+                    claim.get("status", {}).get(k) for k in ("allocation", "devices", "reservedFor")
+                )
+                and record(self.backend())["state"] == "Idle"
+                and not any(self.worker_files().values())
+            )
+
+        until("Waiting for released claim and idle backend", idle)
+
+    def collective(self):
+        slices = self.install()
+        overlay = FIXTURE / (
+            "controller-only/collective" if self.controller_only else "collective/workload"
+        )
+        rendered = run("kubectl", "kustomize", overlay)
+        objects = [
+            json.loads(line) for line in run("yq", "-o=json", "-I=0", ".", input=rendered).splitlines()
+        ]
+        members = {}
+        for obj in objects:
+            if obj["kind"] == "Pod":
+                validate_init_access(obj["spec"], self.controller_only)
+                members[obj["metadata"]["name"]] = obj
+            else:
+                self.create(obj)
+        require(set(members) == {"member-a", "member-b"}, "Unexpected participants")
+        self.participant_access()
+        self.create(members["member-a"])
+        first, claim_id, original = until("Checking first arrival with peer absent", self.lone_member)
+        expired = until(
+            "Waiting for the missing-peer deadline", lambda: self.lone_member(True), timeout=165
+        )
+        require(first == expired, "Timeout Pod changed")
+        self.drain_pair("pod/member-a")
+
+        self.create(members["member-a"])
+        retry, shared, renewed = until("Checking a fresh arrival after drain", self.lone_member)
+        require(
+            retry != first
+            and shared == claim_id
+            and uid(renewed) == uid(original)
+            and record(renewed)["counter"] > record(original)["counter"],
+            "Reused stale arrival or allocation",
+        )
+        drivers = until("Checking controller before restart", self.drivers)
+        self.k("rollout", "restart", "deployment/controller", ns=SYSTEM)
+        self.k("rollout", "status", "deployment/controller", "--timeout=120s", ns=SYSTEM)
+        restarted = until("Checking controller after restart", self.drivers)
+        require(
+            len(drivers - restarted) == 1 and self.lone_member() == (retry, shared, renewed),
+            "Controller restart changed the waiting participant",
+        )
+
+        self.create(members["member-b"])
+        claim, placement, _ = until("Waiting for both applications", lambda: self.attachment("shared", 2))
+        pods = self.get("pods")["items"]
+        require(
+            uid(claim) == shared
+            and retry in placement.values()
+            and self.backend() == renewed
+            and {uid(p) for p in pods} == reservations(claim)
+            and {p["metadata"]["name"] for p in pods} == set(members),
+            "Collective membership changed",
+        )
+        for pod in pods:
+            validate_init_access(pod["spec"], self.controller_only)
+            require(
+                all(s["imageID"] == self.image for s in pod["status"]["initContainerStatuses"]),
+                "Unexpected participant image",
+            )
+            self.k(
+                "exec",
+                pod["metadata"]["name"],
+                "-c",
+                "participant",
+                "--",
+                "test",
+                "!",
+                "-e",
+                "/var/run/secrets/kubernetes.io/serviceaccount/token",
+            )
+        order = verify_order(pods, claim, renewed)
+        self.drain_pair("pod/member-a", "pod/member-b")
+        self.stop_controller()
+        self.k("delete", "resourceclaim/shared")
+        for obj in objects:
+            if obj["kind"] in ("RoleBinding", "Role", "ServiceAccount"):
+                self.k("delete", "-f", "-", input=json.dumps(obj), ns=None)
+        self.withdraw(slices, renewed)
+        return {
+            "mode": "controller-only" if self.controller_only else "controller-and-node",
+            "image": self.image,
+            "slice": uid(slices[0]),
+            "shared": shared,
+            "timedOut": first,
+            "participants": placement,
+            **order,
+            "epochs": [epoch(original), epoch(renewed)],
+            "remainingSlices": 0,
+        }
 
     def exercise(self):
         slices, before = self.provision()
@@ -700,7 +924,7 @@ def enable_optional_operations(cluster, workers, k):
     k("wait", "--for=condition=Ready", "nodes", "--all", "--timeout=120s")
 
 
-def validate(cluster, workers, archive, version, controller_only):
+def validate(cluster, workers, archive, version, controller_only, collective):
     def k(*args):
         return run("kubectl", "--context", cluster, *args, timeout=150)
 
@@ -726,8 +950,15 @@ def validate(cluster, workers, archive, version, controller_only):
         enable_optional_operations(cluster, workers, k)
     fabric = Fabric(cluster, workers, image, controller_only)
     try:
-        return fabric.exercise()
+        return fabric.collective() if collective else fabric.exercise()
     except Exception:
+        if collective:
+            for name in ("member-a", "member-b"):
+                for step in ("arrive", "wait"):
+                    try:
+                        print(k("-n", WORK, "logs", name, "-c", step, "--tail=8"), file=sys.stderr)
+                    except subprocess.SubprocessError:
+                        pass
         for ns in (WORK, SYSTEM):
             for resource in ("pods", "events"):
                 try:
@@ -737,7 +968,7 @@ def validate(cluster, workers, archive, version, controller_only):
         raise
 
 
-def run_cluster(cluster, workers, archive, version, controller_only=False):
+def run_cluster(cluster, workers, archive, version, controller_only=False, collective=False):
     print("Creating", cluster, file=sys.stderr, flush=True)
     run(
         "container",
@@ -766,7 +997,7 @@ def run_cluster(cluster, workers, archive, version, controller_only=False):
     )
     try:
         verify_profile(cluster, workers, version, config)
-        return validate(cluster, workers, archive, version, controller_only)
+        return validate(cluster, workers, archive, version, controller_only, collective)
     finally:
         require(
             inventory("cluster", "ls")[cluster]["configuration"] == config,
@@ -790,10 +1021,13 @@ def main():
         action="store_true",
         help="enable DRAOptionalNodeOperations in a new v1.37.0 cluster and omit node plugins",
     )
+    parser.add_argument(
+        "--collective", action="store_true", help="test the two-Pod startup barrier, timeout and retry"
+    )
     args = parser.parse_args()
-    if args.controller_only:
-        if args.kubernetes_version != "v1.37.0":
-            parser.error("--controller-only requires Kubernetes v1.37.0")
+    if args.controller_only and args.kubernetes_version != "v1.37.0":
+        parser.error("--controller-only requires Kubernetes v1.37.0")
+    if args.controller_only or args.collective:
         yq = run("yq", "--version")
         require("mikefarah/yq/" in yq and "version v4." in yq, "Requires Mike Farah yq v4")
     require(args.archive.is_file(), "Missing OCI archive")
@@ -806,7 +1040,7 @@ def main():
     with tempfile.TemporaryDirectory() as private:
         os.environ["KUBECONFIG"] = str(Path(private) / "config")
         report = run_cluster(
-            cluster, workers, args.archive, args.kubernetes_version, args.controller_only
+            cluster, workers, args.archive, args.kubernetes_version, args.controller_only, args.collective
         )
     print(json.dumps({"profile": cluster, "version": args.kubernetes_version, **report}, indent=2))
 

@@ -1,0 +1,114 @@
+{
+  "task": "k8s-device-plugin-rs-zgoi",
+  "date": "2026-12-20",
+  "scope": "Two named Pods on separate workers using a single simulated fabric slot. Startup only. No physical fabric, traffic isolation or continuing membership guarantee.",
+  "runner": "dra/hack/validate-shared-fabric.py",
+  "runnerGitBlob": "03f92fa3ee5440bbbd4604047532d3fbc76f9bdb",
+  "environment": {
+    "helper": "1.8.0-k8s-versioned (7b8465d)",
+    "architecture": "arm64",
+    "rosetta": false,
+    "sharedImageStore": false,
+    "nodeImage": "docker.io/kindest/node@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5",
+    "kubectl": "v1.38.0",
+    "yq": "v4.55.1"
+  },
+  "build": {
+    "commit": "d7ef3a843c293f8802ed2e16769dd2a0ef92d123",
+    "kubeletSubmodule": "98912ce841e56c346b0e9a086eee5ee6c2764832",
+    "schema": "1.37",
+    "k8sOpenapi": "0.29.0",
+    "rustc": "1.98.1",
+    "target": "aarch64-unknown-linux-gnu",
+    "profile": "dev, stripped, offline, locked",
+    "dockerfileTested": false,
+    "archiveSha256": "638dff393c596912f7a3a2e6586ca135b1d60a26a925206ca8099938e7bf636c",
+    "driverManifest": "sha256:200fc7120ff4156278ed6e53f719579058ace85d4b3f223be864ff2b512efd8b",
+    "driverConfig": "sha256:d6562c7ce5e008a11ebbcb6c65e2ddf930e862a7ed61a3c3b83bf41fb00f8e1e"
+  },
+  "runs": [
+    {
+      "profile": "dra-fab-dedfaad7e4",
+      "version": "v1.37.0",
+      "mode": "controller-and-node",
+      "image": "sha256:d6562c7ce5e008a11ebbcb6c65e2ddf930e862a7ed61a3c3b83bf41fb00f8e1e",
+      "slice": "0837576e-4f41-4234-b476-cdaab1b7ff0e",
+      "shared": "152499be-a437-4a1c-a1ba-b38d80100073",
+      "timedOut": "c7fe605c-1a75-4881-b5f8-a4f6df42f423",
+      "participants": {
+        "dra-fab-dedfaad7e4-worker-1": "18b1694f-fd03-4d7d-9ec1-088ae6982095",
+        "dra-fab-dedfaad7e4-worker-2": "596aedef-c98d-4713-bddf-a18be75ba9a9"
+      },
+      "arrived": {
+        "18b1694f-fd03-4d7d-9ec1-088ae6982095": "2026-12-20T08:34:55Z",
+        "596aedef-c98d-4713-bddf-a18be75ba9a9": "2026-12-20T08:35:29Z"
+      },
+      "started": {
+        "18b1694f-fd03-4d7d-9ec1-088ae6982095": "2026-12-20T08:35:46Z",
+        "596aedef-c98d-4713-bddf-a18be75ba9a9": "2026-12-20T08:35:35Z"
+      },
+      "epochs": [
+        "af659bc8-ffc1-4007-a323-f42903e676a4:1",
+        "af659bc8-ffc1-4007-a323-f42903e676a4:2"
+      ],
+      "remainingSlices": 0,
+      "options": [
+        "--kubernetes-version",
+        "v1.37.0",
+        "--collective"
+      ],
+      "skipNodeOperations": []
+    },
+    {
+      "profile": "dra-fab-35b01d1cd2",
+      "version": "v1.37.0",
+      "mode": "controller-only",
+      "image": "sha256:d6562c7ce5e008a11ebbcb6c65e2ddf930e862a7ed61a3c3b83bf41fb00f8e1e",
+      "slice": "ef358c5a-1f5f-4613-a7e4-e1616ee25ccd",
+      "shared": "77d33a4e-9712-413c-bcbc-c7153b187384",
+      "timedOut": "3018874d-c49a-41ed-afe7-0b8284b9d563",
+      "participants": {
+        "dra-fab-35b01d1cd2-worker-1": "25eea6fd-f16c-4883-8268-0a6cc684f83a",
+        "dra-fab-35b01d1cd2-worker-2": "3b153c7d-91e7-4160-8642-026690228a56"
+      },
+      "arrived": {
+        "25eea6fd-f16c-4883-8268-0a6cc684f83a": "2026-12-20T08:42:21Z",
+        "3b153c7d-91e7-4160-8642-026690228a56": "2026-12-20T08:42:57Z"
+      },
+      "started": {
+        "25eea6fd-f16c-4883-8268-0a6cc684f83a": "2026-12-20T08:43:04Z",
+        "3b153c7d-91e7-4160-8642-026690228a56": "2026-12-20T08:43:03Z"
+      },
+      "epochs": [
+        "d5fd2794-7c38-4a91-827f-f9b5328fa385:1",
+        "d5fd2794-7c38-4a91-827f-f9b5328fa385:2"
+      ],
+      "remainingSlices": 0,
+      "options": [
+        "--kubernetes-version",
+        "v1.37.0",
+        "--collective",
+        "--controller-only"
+      ],
+      "skipNodeOperations": [
+        "*"
+      ],
+      "gate": "DRAOptionalNodeOperations on API server, controller manager, scheduler and both worker kubelets"
+    }
+  ],
+  "verifiedInBoth": [
+    "Participant could read two named Pods, the named claim and backend. Unrelated reads, lists, patch, update and delete checks were denied.",
+    "Member A reported arrival for epoch 1 and its application stayed blocked until the wait command failed at the missing-peer deadline.",
+    "After drain the same claim received epoch 2. Replacement A remained blocked through controller restart with its new UID.",
+    "Both successful arrival messages matched the Pod, node, claim and epoch. Both arrivals preceded both application starts on distinct workers.",
+    "Application containers had no service account token. CDI metadata matched the claim in attached mode and was absent in controller-only mode.",
+    "After drain the backend was Idle and withdrawal removed the slice."
+  ],
+  "cleanup": {
+    "temporaryProfilesAndKubeconfigsRemoved": true,
+    "unchangedSavedProfiles": 14,
+    "unchangedSavedNodes": 8,
+    "builder": "remained stopped",
+    "unchangedMachinesContextConfigImagesPropertiesAndBundledPlugin": true
+  }
+}

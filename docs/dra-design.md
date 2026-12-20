@@ -418,13 +418,15 @@ placement. For disjoint islands give each writer a unique pool and
 selector. Overlapping capacity needs explicit accounting before it can
 be advertised safely.
 
-If the application needs collective startup, coordinate after binding.
-Each participant must report membership for the current epoch. A separate
-barrier must define the expected participants, handle replacement and
-timeout, and reject stale arrivals. A Pod readiness gate alone cannot
-prevent the application process from starting. Waiting for node preparation
-in a pre-binding condition deadlocks. These guarantees remain outside the
-single-slot contract.
+The [collective startup example](../dra/examples/shared_fabric/collective/README.md)
+adds an opt-in barrier after binding in either mode. Two named Pods on
+different workers use init containers to verify both arrivals against
+the current Pod UIDs, claim reservations and allocation epoch. Replacing
+a Pod requires a fresh arrival. A missing peer causes a timeout with the
+application still stopped. A readiness gate alone cannot prevent process
+startup, and waiting for node preparation before binding would deadlock.
+The barrier belongs to the example. The single-slot driver and default
+workload still allow independent startup.
 
 ## Cluster validation
 

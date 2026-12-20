@@ -18,6 +18,89 @@ fabric = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fabric)
 
 
+class CollectiveTest(unittest.TestCase):
+    def test_only_init_containers_receive_projected_access(self):
+        mount = {
+            "name": "api",
+            "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+            "readOnly": True,
+        }
+        resources = {"claims": [{"name": "fabric"}]}
+        app = {"resources": resources}
+        spec = {
+            "serviceAccountName": "participant",
+            "automountServiceAccountToken": False,
+            "restartPolicy": "Never",
+            "resourceClaims": [{"name": "fabric", "resourceClaimName": "shared"}],
+            "containers": [app],
+            "initContainers": [
+                {"name": name, "args": [name, "required"], "volumeMounts": [mount]}
+                for name in ("arrive", "wait")
+            ],
+        }
+        spec["initContainers"][0]["resources"] = resources
+        fabric.validate_init_access(spec, False)
+        for target, change in (
+            (spec, {"automountServiceAccountToken": True}),
+            (app, {"volumeMounts": [mount]}),
+            (app, {"envFrom": [{"secretRef": {"name": "token"}}]}),
+            (mount, {"readOnly": False}),
+        ):
+            with patch.dict(target, change), self.assertRaises(RuntimeError):
+                fabric.validate_init_access(spec, False)
+        with self.assertRaises(RuntimeError):
+            fabric.validate_init_access(spec, True)
+
+    def test_lone_member_must_never_have_started(self):
+        status = {"restartCount": 0, "state": {"waiting": {"reason": "PodInitializing"}}}
+        pod = {"status": {"containerStatuses": [status]}}
+        fabric.require_blocked(pod)
+        for change in (
+            {"state": {"running": {}}},
+            {"state": {"terminated": {"exitCode": 0}}},
+            {"lastState": {"terminated": {"exitCode": 1}}},
+            {"restartCount": 1},
+        ):
+            with patch.dict(status, change), self.assertRaises(RuntimeError):
+                fabric.require_blocked(pod)
+
+    def test_current_arrivals_must_precede_both_application_starts(self):
+        claim = {"metadata": {"uid": "claim"}}
+        backend = {
+            "metadata": {"uid": "slot"},
+            "data": {"slot.json": json.dumps({**fabric.SLOT, "version": 1, "counter": 2})},
+        }
+        pods = []
+        for uid in ("a", "b"):
+            evidence = {"version": 1, "podUid": uid, "node": uid, "claimUid": "claim", "epoch": "slot:2"}
+            done = {"exitCode": 0, "message": json.dumps(evidence), "finishedAt": "2026-12-20T00:00:02Z"}
+            pods.append(
+                {
+                    "metadata": {"uid": uid},
+                    "spec": {"nodeName": uid},
+                    "status": {
+                        "initContainerStatuses": [{"name": "arrive", "state": {"terminated": done}}],
+                        "containerStatuses": [
+                            {"state": {"running": {"startedAt": "2026-12-20T00:00:03Z"}}}
+                        ],
+                    },
+                }
+            )
+        order = fabric.verify_order(pods, claim, backend)
+        self.assertEqual(set(order["arrived"]), {"a", "b"})
+        for change in ({"podUid": "old"}, {"claimUid": "old"}, {"epoch": "slot:1"}, {"node": "a"}):
+            with (
+                patch.dict(done, {"message": json.dumps({**evidence, **change})}),
+                self.assertRaises(RuntimeError),
+            ):
+                fabric.verify_order(pods, claim, backend)
+        pods[0]["status"]["containerStatuses"][0]["state"]["running"]["startedAt"] = (
+            "2026-12-20T00:00:01Z"
+        )
+        with self.assertRaisesRegex(RuntimeError, "before both arrivals"):
+            fabric.verify_order(pods, claim, backend)
+
+
 class FabricTest(unittest.TestCase):
     def test_controller_only_rejects_unsupported_version_before_creation(self):
         args = ["test", "--kubernetes-version", "v1.36.4", "--controller-only", "fabric.tar"]
