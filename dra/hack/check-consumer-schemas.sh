@@ -114,7 +114,14 @@ for schema in v1_36 v1_37; do
                 ;;
             fabric)
                 dependency="k8s-device-plugin-dra-fabric = { path = $fabric_path }"
-                source='let _ = k8s_device_plugin_dra_fabric::FabricSlot::new("fabric.example.com".parse().unwrap(), "pool".parse().unwrap(), "device".parse().unwrap(), "default", "fabric", k8s_device_plugin_dra_fabric::NodeOperations::Required).unwrap();'
+                source='use k8s_device_plugin_dra_fabric::FabricPool;
+use k8s_device_plugin_dra_fabric::FabricSlot;
+use k8s_device_plugin_dra_fabric::NodeOperations;
+let _ = FabricSlot::new("fabric.example.com".parse().unwrap(), "pool".parse().unwrap(),
+    "device".parse().unwrap(), "default", "fabric", NodeOperations::Required).unwrap();
+let pool = FabricPool::new("fabric.example.com".parse().unwrap(), "pool".parse().unwrap(),
+    ["a".parse().unwrap(), "b".parse().unwrap()], "default", "fabric", NodeOperations::Required).unwrap();
+let _: &FabricSlot = pool.slot("a").unwrap();'
                 ;;
             controller)
                 dependency="k8s-device-plugin-dra-controller = { path = $controller_path }"

@@ -491,11 +491,40 @@ fn named(name: &str) -> dra::v1::Claim {
 }
 
 #[tokio::test]
+async fn unknown_allocation_cannot_select_a_backend() {
+    let root = Utf8TempDir::new().unwrap();
+    let (service, mut handle) = worker_for(root.path(), true);
+    let mut unknown = claim(0, "a");
+    unknown.allocation_results_mut().unwrap()[0].device = "slot-2".into();
+    let script = async move {
+        let get = respond(&mut handle, 200, &unknown).await;
+        assert!(get.uri().path().ends_with("/resourceclaims/a"));
+        assert!(handle.next_request().await.is_none());
+    };
+    let run = async move {
+        let request = tonic::Request::new(dra::v1::NodePrepareResourcesRequest {
+            claims: vec![named("a")],
+        });
+        service
+            .node_prepare_resources(request)
+            .await
+            .unwrap()
+            .into_inner()
+    };
+    let response = tokio::join!(run, script).0;
+    assert!(!response.claims["a"].error.is_empty());
+    assert!(response.claims["a"].devices.is_empty());
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
 async fn worker_batch_isolates_stale_epochs_and_cleanup() {
     let root = Utf8TempDir::new().unwrap();
     let root = root.path();
     let claims = [marked(0, "a", true).await, marked(1, "b", true).await];
-    for stale in [true, false] {
+    let mut stale = owned(0, "a", false);
+    stale.metadata.uid = Some("later".into());
+    for invalid in [Some(stale), Some(owned(1, "b", false)), None] {
         let (service, mut handle) = worker_for(root, true);
         let script = async {
             // Resolve the batch, then recheck each allocation around its backend read.
@@ -509,13 +538,15 @@ async fn worker_batch_isolates_stale_epochs_and_cleanup() {
             }
             for (i, claim) in claims.iter().enumerate() {
                 respond(&mut handle, 200, claim).await;
-                let mut map = owned(i, &claim.name_any(), false);
-                if stale && i == 0 {
-                    map.metadata.uid = Some("later".into());
-                }
-                let get = respond(&mut handle, 200, &map).await;
+                let map = owned(i, &claim.name_any(), false);
+                let observed = if i == 0 {
+                    invalid.as_ref().unwrap_or(&map)
+                } else {
+                    &map
+                };
+                let get = respond(&mut handle, 200, observed).await;
                 assert_eq!(get.uri().path(), map_path(i));
-                if !stale || i == 1 {
+                if invalid.is_none() || i == 1 {
                     respond(&mut handle, 200, claim).await;
                 }
             }
@@ -531,7 +562,7 @@ async fn worker_batch_isolates_stale_epochs_and_cleanup() {
             .claims;
         for (index, uid) in ["a", "b"].into_iter().enumerate() {
             let response = &results[uid];
-            if index == 0 && stale {
+            if index == 0 && invalid.is_some() {
                 assert!(!response.error.is_empty() && response.devices.is_empty());
                 assert!(!root.join("dra-device-metadata/a").exists());
                 assert!(

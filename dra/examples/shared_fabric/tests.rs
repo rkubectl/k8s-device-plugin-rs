@@ -19,6 +19,7 @@ use k8s_device_plugin_test::kube_mock::respond;
 
 use super::*;
 
+mod live;
 mod pool;
 
 const READY: &str = "fabric.example.com/Ready";

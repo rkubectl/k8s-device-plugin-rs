@@ -5,6 +5,10 @@ same simulated fabric ID. The controller advertises one exclusive slot
 accessible to nodes labelled `fabric.example.com/island=a`. A second claim
 must wait until Kubernetes releases that slot.
 
+For concurrent workloads, use the [two-slot pool](multi/README.md).
+Each workload requests one fabric and Kubernetes picks an available device.
+Both deployment modes support this opt-in configuration.
+
 Both modes use the [same fenced lifecycle](../../../dra-fabric/README.md).
 The default `controller` and `node` roles expose a read-only identity file.
 The [controller-only mode](#controller-only-walkthrough) requires no local
