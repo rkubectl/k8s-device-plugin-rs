@@ -204,9 +204,10 @@ cross-namespace lists or watches with the corresponding cluster-wide RBAC.
 Passing a claim reference selects only its namespace. The resolver checks
 the claim UID separately.
 
-Custom `KubeClientExt` implementations must adopt the generic
-`resource_claims<'a>` signature. Its `Self: Sized` bound keeps the trait
-usable as `dyn KubeClientExt`, but this method requires a concrete receiver.
+`KubeClientExt` is now sealed. If you previously implemented it on a
+wrapper, call the factories on the wrapped `kube::Client` instead.
+The generic `resource_claims` method requires a concrete receiver.
+The other factories also work through `&dyn KubeClientExt`.
 
 `ClaimResolver::new(client, driver_name)` exposes only that driver's allocations
 to the preparer. Allocation request references retain `/subrequest` suffixes;

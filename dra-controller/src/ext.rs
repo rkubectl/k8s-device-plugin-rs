@@ -2,35 +2,36 @@ use k8s_openapi::jiff;
 
 use super::*;
 
-/// Typed API factories that centralize Kubernetes resource scope selection.
-pub trait KubeClientExt {
+mod sealed {
+    pub trait Sealed {}
+
+    impl Sealed for kube::Client {}
+}
+
+/// Typed Kubernetes API factories for [`kube::Client`].
+///
+/// This trait is sealed. Import it to use the factories on a client.
+///
+/// # Examples
+///
+/// ```
+/// use k8s_openapi::api::core::v1 as corev1;
+///
+/// use k8s_device_plugin_dra_controller::KubeClientExt as _;
+///
+/// async fn read_pod(client: &kube::Client) -> kube::Result<corev1::Pod> {
+///     client.pods("fabric-example").get("member-a").await
+/// }
+/// ```
+pub trait KubeClientExt: sealed::Sealed {
+    /// Selects nodes across the cluster.
     fn nodes(&self) -> api::Api<corev1::Node>;
 
-    /// Selects Pods in one namespace, for example
-    /// `client.pods("fabric-example").get("member-a").await`.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "Centralized namespaced API factory"
-    )]
-    fn pods(&self, namespace: &str) -> api::Api<corev1::Pod>
-    where
-        Self: Clone + Into<kube::Client>,
-    {
-        api::Api::namespaced(self.clone().into(), namespace)
-    }
+    /// Selects Pods in one namespace.
+    fn pods(&self, namespace: &str) -> api::Api<corev1::Pod>;
 
-    /// Selects ConfigMaps in one namespace, for example
-    /// `client.config_maps("fabric-system").get("fabric-slot").await`.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "Centralized namespaced API factory"
-    )]
-    fn config_maps(&self, namespace: &str) -> api::Api<corev1::ConfigMap>
-    where
-        Self: Clone + Into<kube::Client>,
-    {
-        api::Api::namespaced(self.clone().into(), namespace)
-    }
+    /// Selects ConfigMaps in one namespace.
+    fn config_maps(&self, namespace: &str) -> api::Api<corev1::ConfigMap>;
 
     /// Selects one namespace with a `&ClaimRef`, `&str` or `Some(namespace)`.
     /// Pass `None` to list or watch claims across all namespaces.
@@ -41,7 +42,10 @@ pub trait KubeClientExt {
     where
         Self: Sized;
 
+    /// Selects ResourceSlices across the cluster.
     fn resource_slices(&self) -> api::Api<resourcev1::ResourceSlice>;
+
+    /// Selects ResourcePoolStatusRequests across the cluster.
     fn resource_pool_status_requests(
         &self,
     ) -> api::Api<resourcev1alpha3::ResourcePoolStatusRequest>;
@@ -54,6 +58,14 @@ pub trait KubeClientExt {
 impl KubeClientExt for kube::Client {
     fn nodes(&self) -> api::Api<corev1::Node> {
         api::Api::all(self.clone())
+    }
+
+    fn pods(&self, namespace: &str) -> api::Api<corev1::Pod> {
+        api::Api::namespaced(self.clone(), namespace)
+    }
+
+    fn config_maps(&self, namespace: &str) -> api::Api<corev1::ConfigMap> {
+        api::Api::namespaced(self.clone(), namespace)
     }
 
     fn resource_claims<'a>(

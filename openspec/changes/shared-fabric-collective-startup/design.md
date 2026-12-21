@@ -75,11 +75,12 @@ application free of API credentials. Never put credentials in messages.
 The fixture assumes trusted Pod authors and a non-secret simulated backend.
 Reading physical device credentials from application Pods is out of scope.
 
-Use the existing claim and ConfigMap factories. Add a provided namespaced
-Pod factory to [KubeClientExt](../../../dra-controller/src/ext.rs) following
-the ConfigMap pattern, with a usage example and scope test. Keep participant
-logic in the example. A reusable library API can wait until another
-workload demonstrates the same membership semantics.
+Use the existing claim and ConfigMap factories. Implement the namespaced
+Pod factory alongside them on `kube::Client` in the sealed
+[`KubeClientExt`](../../../dra-controller/src/ext.rs) trait. Include a usage
+example and scope test. Keep participant logic in the example. A reusable
+library API can wait until another workload demonstrates the same
+membership semantics.
 
 ### Handle failures and replacement explicitly
 

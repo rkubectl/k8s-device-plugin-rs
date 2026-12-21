@@ -34,8 +34,11 @@ k8s-device-plugin-dra-core = { path = $dra_core_path }
 k8s-device-plugin-test = { path = $test_path, features = ["dra"] }
 EOF
 cat > "$check_dir/src/main.rs" <<'EOF'
+use k8s_openapi::api::core::v1 as corev1;
 use k8s_openapi::api::resource::v1 as resourcev1;
+
 use k8s_device_plugin::dra::ResourceClaimExt as _;
+use k8s_device_plugin_dra_controller::KubeClientExt;
 
 fn main() {
     let inventory = k8s_device_plugin::PoolInventory::new(vec![
@@ -69,8 +72,9 @@ fn main() {
     assert!(allocated.admin_access());
     let _: &[resourcev1::DeviceToleration] = allocated.tolerations();
     let (client, _handle) = k8s_device_plugin_test::kube_mock::mock_kube_client();
-    let _: kube::Api<k8s_openapi::api::core::v1::Pod> =
-        <kube::Client as k8s_device_plugin_dra_controller::KubeClientExt>::pods(&client, "default");
+    let factories: &dyn KubeClientExt = &client;
+    let _: kube::Api<corev1::Pod> = factories.pods("default");
+    let _: kube::Api<corev1::ConfigMap> = factories.config_maps("default");
     let _: kube::Api<resourcev1::ResourceClaim> =
         <kube::Client as k8s_device_plugin::dra::KubeClientExt>::resource_claims(&client, &claim);
     let _: kube::Api<resourcev1::ResourceClaim> =

@@ -49,8 +49,9 @@ Missing, corrupt, unsupported or exhausted state blocks progress and needs
 operator attention. Initialize only during explicit fixture installation.
 Keep mutable data out of recurring declarative updates that could reset it.
 
-Use a namespaced ConfigMap factory through `KubeClientExt`, preserving
-downstream implementor compatibility with a provided method. Restrict
+Use a namespaced ConfigMap factory through `KubeClientExt`. The original
+provided method preserved downstream implementations. The trait is now
+sealed and `kube::Client` implements all factories directly. Restrict
 controller get/update and node get to this named object via Role bindings
 in `fabric-system`. Neither actor needs create, list or delete on ConfigMaps.
 Only the controller changes claim status. Retain existing slice permissions.
