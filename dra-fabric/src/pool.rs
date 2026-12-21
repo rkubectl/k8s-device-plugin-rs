@@ -82,14 +82,8 @@ impl FabricPool {
         writer: impl Into<String>,
         access: ClusterAccess,
     ) -> kube::Result<ResourceSlicePublisher> {
-        ResourceSlicePublisher::for_cluster(
-            client,
-            self.first().driver.clone(),
-            writer,
-            access,
-            Inventory(self.slots.values().cloned().collect()),
-        )?
-        .with_node_operations(self.first().operations)
+        self.first()
+            .publish_devices(client, writer, access, self.devices().cloned())
     }
 
     fn check_devices<T>(&self, records: &BTreeMap<DeviceName, T>) -> io::Result<()> {
@@ -141,8 +135,10 @@ impl FabricPool {
             let result = async {
                 let snapshot = observed?;
                 let can_activate = complete
-                    && matches!(snapshot.state(),
-                    State::Pending { owner, .. } if owners.get(&owner.uid) == Some(&1));
+                    && matches!(
+                        snapshot.state(),
+                        State::Pending { owner, .. } if owners.get(&owner.uid) == Some(&1)
+                    );
                 self.slots[&device]
                     .transition(client, snapshot, &claims, can_activate)
                     .await

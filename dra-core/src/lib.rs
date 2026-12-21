@@ -3,6 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+
 use k8s_device_plugin_core::Health;
 
 pub use dra::AllocatedDevice;

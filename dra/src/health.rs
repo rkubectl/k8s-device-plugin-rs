@@ -138,8 +138,7 @@ impl DraPluginLivenessProbe {
 }
 
 async fn connect(socket_path: &Utf8Path, service: &str) -> io::Result<transport::Channel> {
-    let socket_path = socket_path.to_path_buf();
-    let connector_path = socket_path.clone();
+    let connector_path = socket_path.to_path_buf();
     let endpoint = transport::Endpoint::try_from("http://[::]:50051")
         .map_err(|error| io::Error::other(format!("build {service} probe endpoint: {error}")))?
         .connect_timeout(PROBE_TIMEOUT)
@@ -157,8 +156,7 @@ async fn connect(socket_path: &Utf8Path, service: &str) -> io::Result<transport:
         .await
         .map_err(|error| {
             io::Error::other(format!(
-                "connect to {service} socket {}: {error}",
-                socket_path
+                "connect to {service} socket {socket_path}: {error}"
             ))
         })
 }

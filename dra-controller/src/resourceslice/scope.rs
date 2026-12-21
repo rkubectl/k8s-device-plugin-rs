@@ -96,7 +96,9 @@ impl PublicationScope {
         mut metadata: metav1::ObjectMeta,
     ) -> kube::Result<()> {
         match self {
-            Self::Node(_) => metadata.owner_references = slice.metadata.owner_references.take(),
+            Self::Node(_) => {
+                metadata.owner_references = slice.metadata_mut().owner_references.take()
+            }
             Self::Cluster { .. } => {
                 // Keep the listed writer marker, UID and version, including on dry runs.
                 // Never turn a malformed list result into an unconditional update.
@@ -113,7 +115,7 @@ impl PublicationScope {
                 }
             }
         }
-        slice.metadata = metadata;
+        *slice.metadata_mut() = metadata;
         Ok(())
     }
 
@@ -124,7 +126,7 @@ impl PublicationScope {
         stored: &resourcev1::ResourceSlice,
     ) -> kube::Result<()> {
         if let Self::Cluster { .. } = self
-            && (stored.metadata.name.as_deref() != Some(name) || !self.owns(stored))
+            && (stored.metadata().name.as_deref() != Some(name) || !self.owns(stored))
         {
             return Err(invalid_pool_error(
                 pool,
@@ -171,7 +173,7 @@ impl PublicationScope {
                             .boxed(),
                     )
                 })?;
-                slice.metadata.owner_references = Some(vec![owner]);
+                slice.metadata_mut().owner_references = Some(vec![owner]);
                 slice.spec.node_name = Some(name.to_string());
             }
         }

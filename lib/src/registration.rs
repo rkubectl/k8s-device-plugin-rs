@@ -21,8 +21,8 @@ impl RegistrationClient {
     }
 
     pub async fn new(path: impl AsRef<Utf8Path>) -> tonic::Result<Self> {
-        let socket_path = path.as_ref().to_path_buf();
-        let connector_path = socket_path.clone();
+        let socket_path = path.as_ref();
+        let connector_path = socket_path.to_path_buf();
         let endpoint = Self::endpoint()?;
 
         let channel = endpoint
@@ -33,8 +33,7 @@ impl RegistrationClient {
             .await
             .map_err(|err| {
                 tonic::Status::unavailable(format!(
-                    "failed to connect to kubelet registration socket {}: {err}",
-                    socket_path
+                    "failed to connect to kubelet registration socket {socket_path}: {err}"
                 ))
             })?;
 
@@ -138,6 +137,7 @@ mod timeout_tests {
     struct HangingRegistration {
         started: mpsc::Sender<()>,
     }
+
     #[tonic::async_trait]
     impl v1beta1::Registration for HangingRegistration {
         async fn register(

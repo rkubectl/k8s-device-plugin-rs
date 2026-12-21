@@ -7,9 +7,6 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use serde_json as json;
-use tokio::task;
-
 use k8s_openapi::Metadata as _;
 use k8s_openapi::api::core::v1 as corev1;
 use k8s_openapi::api::resource::v1 as resourcev1;
@@ -18,6 +15,8 @@ use k8s_openapi::apimachinery::pkg::api::resource as apiresource;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1 as metav1;
 use kube::ResourceExt as _;
 use kube::api;
+use serde_json as json;
+use tokio::task;
 
 use k8s_device_plugin_dra_core::ClaimRef;
 use k8s_device_plugin_dra_core::DeviceName;

@@ -33,6 +33,7 @@ fn trusted_root(path: &Utf8Path, create: bool) -> io::Result<Option<OwnedFd>> {
     };
     Ok(Some(rustix::fs::open(path, DIRECTORY, Mode::empty())?))
 }
+
 fn directory(parent: &impl AsFd, name: &str, create: bool) -> io::Result<OwnedFd> {
     if create {
         match rustix::fs::mkdirat(parent, name, Mode::from_raw_mode(0o755)) {
@@ -49,6 +50,7 @@ fn directory(parent: &impl AsFd, name: &str, create: bool) -> io::Result<OwnedFd
     }
     Ok(fd)
 }
+
 fn read(parent: &impl AsFd, name: &str) -> io::Result<Option<Vec<u8>>> {
     let fd = match rustix::fs::openat(
         parent,
@@ -125,6 +127,7 @@ fn ensure_file(parent: &impl AsFd, name: &str, content: &[u8]) -> io::Result<()>
     let cleanup = rustix::fs::unlinkat(parent, &stage, AtFlags::empty()).map_err(io::Error::from);
     result.and(cleanup)
 }
+
 fn remove(parent: &impl AsFd, name: &str, directory: bool) -> io::Result<()> {
     let flags = if directory {
         AtFlags::REMOVEDIR
@@ -140,6 +143,7 @@ fn remove(parent: &impl AsFd, name: &str, directory: bool) -> io::Result<()> {
         Err(error) => Err(error.into()),
     }
 }
+
 fn remove_stages(parent: &impl AsFd, prefix: &str) -> io::Result<()> {
     for entry in rustix::fs::Dir::read_from(parent)? {
         let entry = entry?;
@@ -153,6 +157,7 @@ fn remove_stages(parent: &impl AsFd, prefix: &str) -> io::Result<()> {
     }
     Ok(())
 }
+
 fn filename(driver: &str, uid: &str, request: &str) -> String {
     format!("{driver}_metadata_{uid}_{request}.json")
 }

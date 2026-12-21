@@ -17,9 +17,12 @@ description = "Check formatting"
 run = "cargo fmt --all --check"
 
 [tasks.clippy]
-description = "Lint with clippy --all-targets"
+description = "Lint all targets and the example test harnesses"
 env = { RUST_BACKTRACE = "1", K8S_OPENAPI_ENABLED_VERSION = "1.37" }
-run = "cargo clippy --workspace --all-targets -- -D warnings"
+run = [
+    "cargo clippy --locked --workspace --all-targets -- -D warnings",
+    "cargo clippy --locked --workspace --examples --profile test -- -D warnings",
+]
 
 [tasks.ci]
 description = "Run the full CI checklist locally: fmt, clippy, test"

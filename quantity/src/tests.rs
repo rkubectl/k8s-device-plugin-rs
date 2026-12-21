@@ -1,6 +1,6 @@
-use super::*;
-
 use serde_json as json;
+
+use super::*;
 
 #[test]
 fn upstream_kubernetes_parse_values_are_preserved() {

@@ -1022,7 +1022,7 @@ async fn tuning_composes_with_health_and_metadata() {
         "default",
         "uid",
         Some(resourcev1::ResourceClaimStatus {
-            allocation: Some(resourcev1::AllocationResult::default()),
+            allocation: Some(default()),
             ..default()
         }),
     );

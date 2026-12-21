@@ -19,15 +19,12 @@ async fn one_pool_is_stable_across_reordered_publication() {
     let (client, mut handle) = mock_kube_client();
     let run = async {
         for names in [[SECOND, SLOT], [SLOT, SECOND]] {
-            publisher(
-                client.clone(),
-                &pair(names, NodeOperations::Required),
-                WRITER,
-            )
-            .unwrap()
-            .publish_once()
-            .await
-            .unwrap();
+            pair(names, NodeOperations::Required)
+                .publisher(client.clone(), MULTI_WRITER, island())
+                .unwrap()
+                .publish_once()
+                .await
+                .unwrap();
         }
         drop(client);
     };
@@ -51,17 +48,21 @@ async fn one_pool_is_stable_across_reordered_publication() {
         assert_eq!(
             spec["devices"],
             json::json!([{
-                "name": SLOT, "bindingConditions": [READY], "bindingFailureConditions": [FAILED]
+                "name": SLOT,
+                "bindingConditions": [READY],
+                "bindingFailureConditions": [FAILED]
             }, {
-                "name": SECOND, "bindingConditions": [READY], "bindingFailureConditions": [FAILED]
+                "name": SECOND,
+                "bindingConditions": [READY],
+                "bindingFailureConditions": [FAILED]
             }])
         );
         slice["metadata"]["uid"] = "slice".into();
         slice["metadata"]["resourceVersion"] = "42".into();
-        send.send_response(http::Response::new(kube::client::Body::from(
+        send.send_response(http::Response::new(client::Body::from(
             json::to_vec(&slice).unwrap(),
         )));
-        let listed = respond(&mut handle, 200, &json::json!({"items":[slice]})).await;
+        let listed = respond(&mut handle, 200, &json::json!({"items": [slice]})).await;
         assert_eq!(listed.method(), http::Method::GET);
         assert!(handle.next_request().await.is_none());
     };
@@ -73,18 +74,14 @@ async fn skip_policy_must_survive_the_pool_probe() {
     let (client, mut handle) = mock_kube_client();
     let run = async {
         let pool = pair([SLOT, SECOND], NodeOperations::SkipAll);
-        let publication = publisher(client, &pool, WRITER)?;
+        let publication = pool
+            .publisher(client, MULTI_WRITER, island())
+            .map_err(io::Error::other)?;
         publication.publish_once().await.map_err(io::Error::other)
     };
     let api = async {
         k8s_openapi::k8s_if_ge_1_37! {
-            respond(&mut handle, 200, &k8s_openapi::List::<resourcev1::ResourceSlice>::default()).await;
-            let (request, send) = handle.next_request().await.unwrap();
-            assert!(request.uri().query().unwrap().contains("dryRun=All"));
-            let mut slice = body(request).await;
-            assert_eq!(slice["spec"]["devices"].as_array().unwrap().len(), 2);
-            assert_eq!(slice["spec"].as_object_mut().unwrap().remove("skipNodeOperations"), Some(json::json!(["*"])));
-            send.send_response(http::Response::new(kube::client::Body::from(json::to_vec(&slice).unwrap())));
+            strip_skip_policy(&mut handle, 2).await;
         }
         assert!(handle.next_request().await.is_none());
     };
@@ -97,42 +94,38 @@ async fn skip_policy_must_survive_the_pool_probe() {
     );
 }
 
-fn record(index: usize, counter: u64, state: json::Value) -> corev1::ConfigMap {
-    let binding = PAIR[index];
-    let mut map = slot(counter, state);
-    map.metadata.name = Some(binding.name.into());
-    map.metadata.uid = Some(format!("backend-{index}"));
-    let data = map.data.as_mut().unwrap().get_mut("slot.json").unwrap();
-    let mut value = json::from_str::<json::Value>(data).unwrap();
-    value["device"] = binding.device.into();
-    *data = value.to_string();
-    map
+fn record(index: usize, counter: u64, state: &json::Value) -> corev1::ConfigMap {
+    slot_record(PAIR[index], format!("backend-{index}"), counter, state)
 }
 
 fn idle(index: usize) -> corev1::ConfigMap {
-    record(index, 0, json::json!("Idle"))
+    record(index, 0, &json::json!("Idle"))
 }
 
 fn claim(index: usize, name: &str) -> resourcev1::ResourceClaim {
     let mut claim = allocation(name);
-    claim.metadata.name = Some(name.into());
+    claim.metadata_mut().name = Some(name.into());
     claim.allocation_results_mut().unwrap()[0].device = PAIR[index].device.into();
     claim
 }
 
 fn owned(index: usize, name: &str, pending: bool) -> corev1::ConfigMap {
-    let owner = json::json!({"namespace":NAMESPACE, "name":name, "uid":name});
+    let owner = json::json!({
+        "namespace": NAMESPACE,
+        "name": name,
+        "uid": name
+    });
     let state = if pending {
-        json::json!({"Pending":{"owner":owner,"revision":"23"}})
+        json::json!({"Pending": {"owner": owner, "revision": "23"}})
     } else {
         json::json!({"Active": owner})
     };
-    record(index, 1, state)
+    record(index, 1, &state)
 }
 
 async fn marked(index: usize, name: &str, ready: bool) -> resourcev1::ResourceClaim {
     let mut object = provision(allocation(name)).await;
-    object.metadata.name = Some(name.into());
+    object.metadata_mut().name = Some(name.into());
     object.allocation_results_mut().unwrap()[0].device = PAIR[index].device.into();
     let status = &mut object.status.as_mut().unwrap().devices.as_mut().unwrap()[0];
     status.device = PAIR[index].device.into();
@@ -195,7 +188,7 @@ async fn pass(
             send.send_response(
                 http::Response::builder()
                     .status(code)
-                    .body(kube::client::Body::from(bytes))
+                    .body(client::Body::from(bytes))
                     .unwrap(),
             );
         }
@@ -219,7 +212,7 @@ async fn pool_pass_classifies_occupancy_before_changing_slots() {
     .unwrap();
 
     let mut terminating = claim(0, "a");
-    terminating.metadata.deletion_timestamp = Some(metav1::Time::now());
+    terminating.metadata_mut().deletion_timestamp = Some(metav1::Time::now());
     pass(
         [owned(0, "a", false), idle(1)],
         vec![terminating, claim(1, "b")],
@@ -257,7 +250,7 @@ async fn no_slot_changes_on_incomplete_claim_list() {
     let api = async move {
         reads(&mut handle, &[owned(0, "a", false), owned(1, "b", false)]).await;
         let mut page = k8s_openapi::List::<resourcev1::ResourceClaim>::default();
-        page.metadata.continue_ = Some("next".into());
+        page.metadata_mut().continue_ = Some("next".into());
         respond(&mut handle, 200, &page).await;
         assert!(handle.next_request().await.is_none());
     };
@@ -372,7 +365,7 @@ async fn retirement_requires_the_exact_idle_backend_set() {
     let (client, mut handle) = mock_kube_client();
     let mut swapped = idle(1);
     assert!(Backend::from_map(&client, PAIR[0], swapped.clone()).is_err());
-    swapped.metadata.name = Some(PAIR[0].name.into());
+    swapped.metadata_mut().name = Some(PAIR[0].name.into());
     assert!(Backend::from_map(&client, PAIR[0], swapped).is_err());
 
     let pool = pair([SLOT, SECOND], NodeOperations::Required);
@@ -426,11 +419,11 @@ async fn incomplete_drain_stale_release_or_replacement_keeps_inventory() {
                     assert_eq!(put.uri().path(), map_path(1));
                     assert_eq!(body(put).await["metadata"]["resourceVersion"], "store-rv");
                 } else {
-                    maps[1] = record(1, 1, json::json!("Idle"));
+                    maps[1] = record(1, 1, &json::json!("Idle"));
                     let put = respond(&mut handle, 200, &maps[1]).await;
                     assert_eq!(put.method(), http::Method::PUT);
                     if failure == "replacement" {
-                        maps[0].metadata.uid = Some("replacement".into());
+                        maps[0].metadata_mut().uid = Some("replacement".into());
                     }
                     reads(&mut handle, &maps).await;
                     if failure == "late claim" {
@@ -456,9 +449,9 @@ async fn idle_pool_withdrawal_preserves_foreign_inventory() {
             let mut slice = resourcev1::ResourceSlice::default();
             slice.spec.driver = DRIVER.into();
             slice.spec.pool.name = POOL.into();
-            slice.metadata.name = Some(name.into());
-            slice.metadata.uid = Some(name.into());
-            slice.metadata.resource_version = Some("8".into());
+            slice.metadata_mut().name = Some(name.into());
+            slice.metadata_mut().uid = Some(name.into());
+            slice.metadata_mut().resource_version = Some("8".into());
             slice
                 .annotations_mut()
                 .insert("k8s-device-plugin.rs/publisher-id".into(), name.into());
@@ -523,7 +516,7 @@ async fn worker_batch_isolates_stale_epochs_and_cleanup() {
     let root = root.path();
     let claims = [marked(0, "a", true).await, marked(1, "b", true).await];
     let mut stale = owned(0, "a", false);
-    stale.metadata.uid = Some("later".into());
+    stale.metadata_mut().uid = Some("later".into());
     for invalid in [Some(stale), Some(owned(1, "b", false)), None] {
         let (service, mut handle) = worker_for(root, true);
         let script = async {
@@ -610,27 +603,29 @@ async fn worker_batch_isolates_stale_epochs_and_cleanup() {
 k8s_openapi::k8s_if_ge_1_37! {
     #[tokio::test]
     async fn each_controller_only_result_needs_wildcard_skip() {
-        let mut a = marked(0,"a",true).await;
-        let mut b = marked(1,"b",true).await;
-        b.allocation_results_mut().unwrap()[0].skip_node_operations = Some(vec!["*".into()]);
-        for valid in [false,true] {
-            if valid {
-                a.allocation_results_mut().unwrap()[0].skip_node_operations = Some(vec!["*".into()]);
-            }
-            let (client,mut handle) = mock_kube_client();
+        for valid in [false, true] {
+            let mut a = marked(0, "a", true).await;
+            let mut b = marked(1, "b", true).await;
+            a.allocation_results_mut().unwrap()[0].skip_node_operations =
+                valid.then(|| vec!["*".into()]);
+            b.allocation_results_mut().unwrap()[0].skip_node_operations = Some(vec!["*".into()]);
+            let (client, mut handle) = mock_kube_client();
             let run = async move {
-                Layout::new(true, NodeOperations::SkipAll)?.reconcile(&client).await
+                Layout::new(true, NodeOperations::SkipAll)?
+                    .reconcile(&client)
+                    .await
             };
             let api = async {
-                reads(&mut handle,&[owned(0,"a",false),owned(1,"b",false)]).await;
-                list(&mut handle,vec![a.clone(),b.clone()]).await;
+                reads(&mut handle, &[owned(0, "a", false), owned(1, "b", false)]).await;
+                list(&mut handle, vec![a, b]).await;
                 assert!(handle.next_request().await.is_none());
             };
-            let result = tokio::join!(run,api).0;
+            let result = tokio::join!(run, api).0;
             if valid {
                 result.unwrap();
             } else {
-                assert!(result.unwrap_err().to_string().contains("invalid fabric allocation"));
+                let error = result.unwrap_err();
+                assert!(error.to_string().contains("invalid fabric allocation"));
             }
         }
     }

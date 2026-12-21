@@ -125,6 +125,11 @@ the future phases.
   namespace scope. Direct `Api::all` and `Api::namespaced` calls belong only in
   that trait's implementation; Clippy enforces this boundary across runtime
   code, tests, and examples.
+- Use `kube::ResourceExt` for Kubernetes metadata when its semantics match.
+  Use `k8s_openapi::Metadata` accessors to borrow exact optional fields or
+  mutate them. Preserve missing fields when validating identity or wire data.
+  In particular, `name_any()` can fall back to `generateName`. Move fields
+  directly from consumed objects when that avoids copying.
 - Keep type hints next to the operation that needs them when clear, for example
   `.collect::<BTreeMap<_, _>>()` and `json::from_slice::<json::Value>(bytes)`.
   Retain annotations that clarify complex types or trait-object boundaries.
@@ -151,6 +156,8 @@ the future phases.
   rendering structured values or durations, or implementing a debug visitor.
 - Expand complex JSON objects for readability. Keep raw expected wire values
   and explicit enum variants in tests when they independently verify semantics.
+- Check schema macro bodies and JSON literals by hand after formatting.
+  Run both Clippy passes in `mise run clippy` so example tests are checked too.
 - Prefer existing `k8s_openapi`, `kube`, or workspace types for complete objects
   and ordinary fixtures. Serialize typed objects at the transport boundary;
   do not build a JSON tree just to deserialize it into a known type.

@@ -68,13 +68,16 @@ macro_rules! identity {
             pub fn as_str(&self) -> &str {
                 &self.0
             }
+
             #[must_use]
             pub fn into_string(self) -> String {
                 self.0
             }
         }
+
         impl TryFrom<String> for $name {
             type Error = $error;
+
             fn try_from(value: String) -> Result<Self, Self::Error> {
                 if ($validate)(&value) {
                     Ok(Self(value))
@@ -83,40 +86,50 @@ macro_rules! identity {
                 }
             }
         }
+
         impl TryFrom<&str> for $name {
             type Error = $error;
+
             fn try_from(value: &str) -> Result<Self, Self::Error> {
                 Self::try_from(value.to_owned())
             }
         }
+
         impl FromStr for $name {
             type Err = $error;
+
             fn from_str(value: &str) -> Result<Self, Self::Err> {
                 Self::try_from(value)
             }
         }
+
         impl From<$name> for String {
             fn from(value: $name) -> Self {
                 value.0
             }
         }
+
         impl AsRef<str> for $name {
             fn as_ref(&self) -> &str {
                 self.as_str()
             }
         }
+
         impl Borrow<str> for $name {
             fn borrow(&self) -> &str {
                 self.as_str()
             }
         }
+
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 self.as_str().fmt(f)
             }
         }
+
         impl ops::Deref for $name {
             type Target = str;
+
             fn deref(&self) -> &Self::Target {
                 &self.0
             }
@@ -170,6 +183,8 @@ identity!(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+
+    use serde_json as json;
 
     use super::*;
 
@@ -271,23 +286,23 @@ mod tests {
 
     #[test]
     fn serde_checks_and_preserves_string_values_and_keys() {
-        let name: DeviceName = serde_json::from_str("\"card-0\"").unwrap();
-        assert_eq!(serde_json::to_string(&name).unwrap(), "\"card-0\"");
-        assert!(serde_json::from_str::<DeviceName>("\"INVALID\"").is_err());
-        assert!(serde_json::from_str::<DriverName>("\"INVALID\"").is_err());
-        assert!(serde_json::from_str::<NodeName>("\"INVALID\"").is_err());
-        assert!(serde_json::from_str::<PoolName>("\"bad//pool\"").is_err());
-        assert!(serde_json::from_str::<CounterName>("\"INVALID\"").is_err());
-        assert!(serde_json::from_str::<CounterSetName>("\"INVALID\"").is_err());
+        let name = json::from_str::<DeviceName>("\"card-0\"").unwrap();
+        assert_eq!(json::to_string(&name).unwrap(), "\"card-0\"");
+        assert!(json::from_str::<DeviceName>("\"INVALID\"").is_err());
+        assert!(json::from_str::<DriverName>("\"INVALID\"").is_err());
+        assert!(json::from_str::<NodeName>("\"INVALID\"").is_err());
+        assert!(json::from_str::<PoolName>("\"bad//pool\"").is_err());
+        assert!(json::from_str::<CounterName>("\"INVALID\"").is_err());
+        assert!(json::from_str::<CounterSetName>("\"INVALID\"").is_err());
         let long = "x".repeat(253);
-        let encoded = serde_json::to_string(&long).unwrap();
-        let node: NodeName = serde_json::from_str(&encoded).unwrap();
-        let pool: PoolName = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(serde_json::to_string(&node).unwrap(), encoded);
-        assert_eq!(serde_json::to_string(&pool).unwrap(), encoded);
+        let encoded = json::to_string(&long).unwrap();
+        let node = json::from_str::<NodeName>(&encoded).unwrap();
+        let pool = json::from_str::<PoolName>(&encoded).unwrap();
+        assert_eq!(json::to_string(&node).unwrap(), encoded);
+        assert_eq!(json::to_string(&pool).unwrap(), encoded);
         let map = BTreeMap::from([(name, 1)]);
         assert_eq!(map.get("card-0"), Some(&1));
-        assert_eq!(serde_json::to_string(&map).unwrap(), "{\"card-0\":1}");
-        assert!(serde_json::from_str::<BTreeMap<DeviceName, i32>>("{\"bad.name\":1}").is_err());
+        assert_eq!(json::to_string(&map).unwrap(), "{\"card-0\":1}");
+        assert!(json::from_str::<BTreeMap<DeviceName, i32>>("{\"bad.name\":1}").is_err());
     }
 }

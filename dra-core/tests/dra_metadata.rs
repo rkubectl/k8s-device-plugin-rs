@@ -55,6 +55,7 @@ fn attribute_builders_preserve_scalar_types_and_explicit_versions() {
 
 #[derive(Debug, Default)]
 struct Legacy(AtomicUsize);
+
 #[async_trait]
 impl ClaimPreparer for Legacy {
     async fn prepare(
@@ -77,12 +78,15 @@ impl ClaimPreparer for Legacy {
             })
             .collect()
     }
+
     async fn unprepare(&self, _: &ClaimRef) -> Result<(), PrepareError> {
         Ok(())
     }
 }
+
 #[derive(Debug, Default)]
 struct Rich(Legacy);
+
 #[async_trait]
 impl ClaimPreparer for Rich {
     async fn prepare(
@@ -91,6 +95,7 @@ impl ClaimPreparer for Rich {
     ) -> BTreeMap<ClaimRef, Result<Vec<PreparedDevice>, PrepareError>> {
         self.0.prepare(claims).await
     }
+
     async fn prepare_with_metadata(
         &self,
         claims: &[ResolvedClaim],
@@ -112,10 +117,12 @@ impl ClaimPreparer for Rich {
             })
             .collect()
     }
+
     async fn unprepare(&self, _: &ClaimRef) -> Result<(), PrepareError> {
         Ok(())
     }
 }
+
 #[test]
 fn default_hook_batches_once_and_arc_trait_object_forwards_overrides() {
     tokio::runtime::Builder::new_current_thread()

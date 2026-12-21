@@ -39,6 +39,8 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --locked --workspace --all-targets ${{ matrix.features }} -- -D warnings
+      # All targets checks example binaries without their cfg(test) modules.
+      - run: cargo clippy --locked --workspace --examples --profile test ${{ matrix.features }} -- -D warnings
 
   test:
     name: Test (unit + integration)

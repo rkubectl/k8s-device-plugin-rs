@@ -6,6 +6,7 @@ use http_body_util::BodyExt as _;
 use k8s_openapi::api::resource::v1 as resourcev1;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1 as metav1;
 use kube::ResourceExt as _;
+use kube::client;
 
 use k8s_device_plugin_dra::DeviceMetadataOptions;
 use k8s_device_plugin_dra::DraPluginService;
@@ -43,7 +44,7 @@ fn allocation(uid: &str) -> resourcev1::ResourceClaim {
             DRIVER, POOL, SLOT, "fabric",
         )),
     );
-    claim.metadata.resource_version = Some("23".into());
+    claim.metadata_mut().resource_version = Some("23".into());
     claim.allocation_results_mut().unwrap()[0].binding_conditions = Some(vec![READY.into()]);
     claim.allocation_results_mut().unwrap()[0].binding_failure_conditions =
         Some(vec![FAILED.into()]);
@@ -67,14 +68,14 @@ fn allocation(uid: &str) -> resourcev1::ResourceClaim {
     claim
 }
 
-async fn body(request: http::Request<kube::client::Body>) -> json::Value {
+async fn body(request: http::Request<client::Body>) -> json::Value {
     json::from_slice(&request.into_body().collect().await.unwrap().to_bytes()).unwrap()
 }
 
 #[tokio::test]
 async fn advertises_only_one_island_slot_without_node_binding() {
     let (client, mut handle) = mock_kube_client();
-    let publisher = publisher(client, &required().into(), WRITER).unwrap();
+    let publisher = required().publisher(client, WRITER, island()).unwrap();
     let script = async {
         let list = respond(
             &mut handle,
@@ -102,7 +103,7 @@ async fn advertises_only_one_island_slot_without_node_binding() {
                 "bindingFailureConditions": ["fabric.example.com/Failed"]
             }])
         );
-        send.send_response(http::Response::new(kube::client::Body::from(
+        send.send_response(http::Response::new(client::Body::from(
             json::to_vec(&slice).unwrap(),
         )));
     };
@@ -121,16 +122,25 @@ async fn list(handle: &mut kube_mock::MockKubeHandle, items: Vec<resourcev1::Res
 
 const BACKEND: &str = "/api/v1/namespaces/fabric-system/configmaps/fabric-slot";
 
-fn slot(counter: u64, state: json::Value) -> corev1::ConfigMap {
+fn slot_record(
+    binding: Binding,
+    uid: String,
+    counter: u64,
+    state: &json::Value,
+) -> corev1::ConfigMap {
     let record = json::json!({
-        "version": 1, "driver": DRIVER, "pool": POOL, "device": SLOT,
-        "counter": counter, "state": state
+        "version": 1,
+        "driver": DRIVER,
+        "pool": POOL,
+        "device": binding.device,
+        "counter": counter,
+        "state": state
     });
     corev1::ConfigMap {
         metadata: metav1::ObjectMeta {
             namespace: Some("fabric-system".into()),
-            name: Some("fabric-slot".into()),
-            uid: Some("backend".into()),
+            name: Some(binding.name.into()),
+            uid: Some(uid),
             resource_version: Some("store-rv".into()),
             ..default()
         },
@@ -139,10 +149,20 @@ fn slot(counter: u64, state: json::Value) -> corev1::ConfigMap {
     }
 }
 
+fn slot(counter: u64, state: &json::Value) -> corev1::ConfigMap {
+    slot_record(SINGLE, "backend".into(), counter, state)
+}
+
 pub(super) fn active(uid: &str, counter: u64) -> corev1::ConfigMap {
     slot(
         counter,
-        json::json!({"Active": {"namespace": NAMESPACE, "name": "shared", "uid": uid}}),
+        &json::json!({
+            "Active": {
+                "namespace": NAMESPACE,
+                "name": "shared",
+                "uid": uid
+            }
+        }),
     )
 }
 
@@ -163,7 +183,7 @@ impl Fixture {
     fn new(claim: resourcev1::ResourceClaim) -> Self {
         Self {
             slot: required(),
-            map: slot(0, json::json!("Idle")),
+            map: slot(0, &json::json!("Idle")),
             claim,
         }
     }
@@ -180,7 +200,7 @@ impl Fixture {
             let (request, send) = handle.next_request().await.unwrap();
             assert_eq!(request.method(), method);
             let path = request.uri().path().to_owned();
-            let value = body(request).await;
+            let mut value = body(request).await;
             let result = if method == http::Method::PUT {
                 assert_eq!(path, BACKEND);
                 assert_eq!(value["metadata"]["uid"], "backend");
@@ -191,7 +211,7 @@ impl Fixture {
                 if code != 409 {
                     self.map = json::from_value(value).unwrap();
                     self.map
-                        .metadata
+                        .metadata_mut()
                         .resource_version
                         .as_mut()
                         .unwrap()
@@ -211,9 +231,9 @@ impl Fixture {
                 assert_eq!(value["status"].as_object().unwrap().len(), 1);
                 if code != 409 {
                     self.claim.status.as_mut().unwrap().devices =
-                        Some(json::from_value(value["status"]["devices"].clone()).unwrap());
+                        Some(json::from_value(value["status"]["devices"].take()).unwrap());
                     self.claim
-                        .metadata
+                        .metadata_mut()
                         .resource_version
                         .as_mut()
                         .unwrap()
@@ -231,7 +251,7 @@ impl Fixture {
             send.send_response(
                 http::Response::builder()
                     .status(code)
-                    .body(kube::client::Body::from(result))
+                    .body(client::Body::from(result))
                     .unwrap(),
             );
             drop(handle);
@@ -288,7 +308,7 @@ async fn provision(owner: resourcev1::ResourceClaim) -> resourcev1::ResourceClai
 async fn lost_responses_and_same_uid_reacquisition() {
     let mut fixture = Fixture::new(allocation("old"));
     fixture.acquire(500).await;
-    fixture.claim.metadata.resource_version = Some("reservation-change".into());
+    fixture.claim.metadata_mut().resource_version = Some("reservation-change".into());
     fixture.claim.status.as_mut().unwrap().reserved_for =
         Some(vec![resourcev1::ResourceClaimConsumerReference {
             name: "participant".into(),
@@ -299,7 +319,7 @@ async fn lost_responses_and_same_uid_reacquisition() {
     fixture.observe().await.unwrap();
     for (counter, uid) in [(2, "old"), (3, "old"), (4, "old"), (5, "new")] {
         fixture.claim = allocation(uid);
-        fixture.claim.metadata.resource_version = Some(format!("revision-{counter}"));
+        fixture.claim.metadata_mut().resource_version = Some(format!("revision-{counter}"));
         // Exercise both absent timestamps and two allocations in the same second.
         if counter >= 3 {
             fixture.claim.allocation_mut().unwrap().allocation_timestamp =
@@ -318,7 +338,7 @@ async fn conflicts_require_a_new_observation_and_never_rebase_readiness() {
     let mut fixture = Fixture::new(allocation("old"));
     fixture.step(http::Method::PUT, 200).await;
     fixture.step(http::Method::PATCH, 409).await;
-    fixture.claim.metadata.resource_version = Some("new".into());
+    fixture.claim.metadata_mut().resource_version = Some("new".into());
     fixture.step(http::Method::PUT, 200).await;
     assert_eq!(fixture.record()["state"], "Idle");
     fixture.step(http::Method::PUT, 200).await;
@@ -343,7 +363,7 @@ async fn conflicts_require_a_new_observation_and_never_rebase_readiness() {
 #[tokio::test]
 async fn rejects_corrupt_or_exhausted_state_and_ambiguous_holders() {
     let mut fixture = Fixture::new(allocation("old"));
-    fixture.map = slot(u64::MAX, json::json!("Idle"));
+    fixture.map = slot(u64::MAX, &json::json!("Idle"));
     assert!(
         fixture
             .observe()
@@ -363,12 +383,12 @@ async fn rejects_corrupt_or_exhausted_state_and_ambiguous_holders() {
             .contains("invalid")
     );
     fixture.claim = allocation("old");
-    fixture.claim.metadata.deletion_timestamp = Some(metav1::Time::now());
+    fixture.claim.metadata_mut().deletion_timestamp = Some(metav1::Time::now());
     fixture.observe().await.unwrap();
     let (client, _) = mock_kube_client();
     assert!(Backend::from_map(&client, SINGLE, active("old", 0)).is_err());
     assert!(Backend::from_map(&client, SINGLE, active("", 1)).is_err());
-    assert!(Backend::from_map(&client, SINGLE, slot(1, json::json!("unknown"))).is_err());
+    assert!(Backend::from_map(&client, SINGLE, slot(1, &json::json!("unknown"))).is_err());
     fixture.map.data = None;
     assert!(Backend::from_map(&client, SINGLE, fixture.map).is_err());
 }
@@ -447,7 +467,7 @@ async fn prepare_with_backend(
         }
         if current.uid() == initial.uid()
             && required().allocated(current)
-            && current.metadata.deletion_timestamp.is_none()
+            && current.metadata().deletion_timestamp.is_none()
         {
             read_slot(&mut handle, map).await;
             if current.device_statuses().is_some() && map == &active(&uid, 1) {
@@ -479,10 +499,10 @@ async fn detach(root: &Utf8Path, uid: &str) {
 
 fn assert_attached(root: &Utf8Path, uid: &str) -> json::Value {
     let path = root.join(format!("dra-device-metadata/{uid}/fabric/metadata.json"));
-    let metadata: json::Value = json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let metadata = json::from_slice::<json::Value>(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(metadata["metadata"]["uid"], uid);
     let spec = root.join(format!("cdi/fabric.example.com_metadata_{uid}_fabric.json"));
-    let cdi: json::Value = json::from_slice(&fs::read(spec).unwrap()).unwrap();
+    let cdi = json::from_slice::<json::Value>(&fs::read(spec).unwrap()).unwrap();
     let mount = &cdi["devices"][0]["containerEdits"]["mounts"][0];
     assert_eq!(mount["hostPath"], path.as_str());
     assert_eq!(mount["options"], json::json!(["ro", "bind"]));
@@ -545,7 +565,7 @@ async fn rejects_missing_readiness_wrong_owner_and_changed_allocations() {
     let mut released = initial.clone();
     released.status = None;
     let mut stale = initial.clone();
-    stale.metadata.uid = Some("new".into());
+    stale.metadata_mut().uid = Some("new".into());
     let mut admin = initial.clone();
     admin.allocation_results_mut().unwrap()[0].admin_access = Some(true);
     for current in [allocation("old"), wrong, released, stale, admin] {
@@ -561,7 +581,7 @@ async fn refuses_conflicting_owners_and_withdrawal_before_drain() {
     let (client, mut handle) = mock_kube_client();
     let script = async {
         let mut other = allocation("second");
-        other.metadata.name = Some("competitor".into());
+        other.metadata_mut().name = Some("competitor".into());
         read_slot(&mut handle, &active("first", 1)).await;
         list(&mut handle, vec![allocation("first"), other]).await;
         read_slot(&mut handle, &active("first", 1)).await;
@@ -592,7 +612,7 @@ async fn partial_claim_list_cannot_release_a_live_slot() {
     let script = async {
         read_slot(&mut handle, &active("old", 1)).await;
         let mut page = k8s_openapi::List::<resourcev1::ResourceClaim>::default();
-        page.metadata.continue_ = Some("next".into());
+        page.metadata_mut().continue_ = Some("next".into());
         respond(&mut handle, 200, &page).await;
         drop(handle);
     };
@@ -608,8 +628,8 @@ async fn missing_or_replaced_config_map_is_never_adopted_by_a_write() {
         let missing = kube::core::Status::failure("missing", "NotFound").with_code(404);
         let get = respond(&mut handle, 404, &missing).await;
         assert_eq!(get.uri().path(), BACKEND);
-        let mut replaced = slot(4, json::json!("Idle"));
-        replaced.metadata.uid = Some("replacement".into());
+        let mut replaced = slot(4, &json::json!("Idle"));
+        replaced.metadata_mut().uid = Some("replacement".into());
         let put = respond(&mut handle, 200, &replaced).await;
         assert_eq!(put.method(), http::Method::PUT);
         assert_eq!(body(put).await["metadata"]["uid"], "backend");
@@ -712,9 +732,11 @@ k8s_openapi::k8s_if_ge_1_37! {
         fixture.slot = fabric(NodeOperations::SkipAll).unwrap();
         for policy in [None, Some(vec![]), Some(vec!["NodeUnprepareResources".into()])] {
             fixture.claim.allocation_results_mut().unwrap()[0].skip_node_operations = policy;
-            assert!(fixture.observe().await.unwrap_err().to_string().contains("invalid fabric allocation"));
+            let error = fixture.observe().await.unwrap_err();
+            assert!(error.to_string().contains("invalid fabric allocation"));
         }
-        fixture.claim.allocation_results_mut().unwrap()[0].skip_node_operations = Some(vec!["*".into()]);
+        fixture.claim.allocation_results_mut().unwrap()[0].skip_node_operations =
+            Some(vec!["*".into()]);
         assert!(!required().allocated(&fixture.claim));
         fixture.acquire(200).await;
         fixture.observe().await.unwrap();
@@ -732,19 +754,29 @@ k8s_openapi::k8s_if_ge_1_37! {
     }
 }
 
+k8s_openapi::k8s_if_ge_1_37! {
+    // Simulate an API server that accepts the dry run but drops the gated field.
+    async fn strip_skip_policy(handle: &mut kube_mock::MockKubeHandle, devices: usize) {
+        respond(handle, 200, &k8s_openapi::List::<resourcev1::ResourceSlice>::default()).await;
+        let (request, send) = handle.next_request().await.unwrap();
+        assert!(request.uri().query().unwrap().contains("dryRun=All"));
+        let mut probe = body(request).await;
+        let spec = probe["spec"].as_object_mut().unwrap();
+        assert_eq!(spec["devices"].as_array().unwrap().len(), devices);
+        assert_eq!(spec.remove("skipNodeOperations"), Some(json::json!(["*"])));
+        send.send_response(http::Response::new(client::Body::from(
+            json::to_vec(&probe).unwrap(),
+        )));
+    }
+}
+
 #[tokio::test]
 async fn controller_only_never_starts_reconciliation_without_server_support() {
     let (client, mut handle) = mock_kube_client();
     let script = async {
-        read_slot(&mut handle, &slot(0, json::json!("Idle"))).await;
+        read_slot(&mut handle, &slot(0, &json::json!("Idle"))).await;
         k8s_openapi::k8s_if_ge_1_37! {
-            respond(&mut handle, 200, &k8s_openapi::List::<resourcev1::ResourceSlice>::default()).await;
-            let (request, send) = handle.next_request().await.unwrap();
-            assert!(request.uri().query().unwrap().contains("dryRun=All"));
-            let mut probe = body(request).await;
-            let policy = probe["spec"].as_object_mut().unwrap().remove("skipNodeOperations");
-            assert_eq!(policy, Some(json::json!(["*"])));
-            send.send_response(http::Response::new(kube::client::Body::from(json::to_vec(&probe).unwrap())));
+            strip_skip_policy(&mut handle, 1).await;
         }
         assert!(handle.next_request().await.is_none());
     };

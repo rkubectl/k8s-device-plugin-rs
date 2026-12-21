@@ -1,5 +1,4 @@
 use k8s_device_plugin_dra_core::CounterName;
-
 use k8s_device_plugin_dra_core::CounterSet;
 use k8s_device_plugin_dra_core::CounterSetName;
 use k8s_device_plugin_dra_core::DeviceCounterConsumption;

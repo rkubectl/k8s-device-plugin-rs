@@ -50,6 +50,7 @@ mod tests {
     fn path_accepts_absolute() {
         assert!(validate_absolute_path(Utf8Path::new("/dev/widget0")).is_ok());
     }
+
     #[test]
     fn nul_path_is_rejected_after_absolute_path_check() {
         assert_eq!(
@@ -61,6 +62,7 @@ mod tests {
             Err(ValidationError::RelativePath("a\0b".into()))
         );
     }
+
     #[test]
     fn rejects_non_utf8_os_paths_at_the_conversion_boundary() {
         use std::os::unix::ffi::OsStrExt;

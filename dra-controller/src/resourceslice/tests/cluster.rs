@@ -68,7 +68,7 @@ fn marked_slice(name: &str, pool: &str) -> resourcev1::ResourceSlice {
     let mut slice = owned_slice(name, 1, pool, 1, vec![device("slot-0")]);
     slice.spec.node_name = None;
     slice.spec.all_nodes = Some(true);
-    slice.metadata.owner_references = None;
+    slice.metadata_mut().owner_references = None;
     slice
         .annotations_mut()
         .insert(MARKER.into(), "fabric/a".into());
@@ -112,13 +112,13 @@ async fn one_slot_restarts_without_writes_then_withdraws_only_owned_inventory() 
         .annotations_mut()
         .insert(MARKER.into(), "fabric/b".into());
     let mut unmarked = marked_slice("unmarked", "island-c");
-    unmarked.metadata.annotations = None;
+    unmarked.metadata_mut().annotations = None;
     let mut node_slice = owned_slice("node", 1, "node-0", 1, vec![]);
     node_slice
         .annotations_mut()
         .insert(MARKER.into(), "fabric/a".into());
     let mut has_owner = marked_slice("has-owner", "managed");
-    has_owner.metadata.owner_references = node_slice.metadata.owner_references.clone();
+    has_owner.metadata_mut().owner_references = node_slice.metadata().owner_references.clone();
     let mut listed = vec![node_slice, other_driver, unmarked, other_writer, has_owner];
     let (created, result) = publish(fabric(), island(), listed.clone(), async |handle| {
         reply_to_write(handle, http::Method::POST).await
@@ -128,16 +128,24 @@ async fn one_slot_restarts_without_writes_then_withdraws_only_owned_inventory() 
     let name = created.name_any();
     assert!(name.starts_with("cluster-00000-") && name.len() <= 63);
     assert_eq!(created.annotations()[MARKER], "fabric/a");
-    assert!(created.metadata.owner_references.is_none());
+    assert!(created.metadata().owner_references.is_none());
     assert_eq!(
         json::to_value(&created.spec).unwrap(),
         json::json!({
             "driver": "example.com",
-            "pool": {"name": "island-a", "generation": 1, "resourceSliceCount": 1},
+            "pool": {
+                "name": "island-a",
+                "generation": 1,
+                "resourceSliceCount": 1
+            },
             "devices": [{"name": "slot-0"}],
             "nodeSelector": {
                 "nodeSelectorTerms": [{
-                    "matchExpressions": [{"key": "fabric.example.com/island", "operator": "In", "values": ["a"]}]
+                    "matchExpressions": [{
+                        "key": "fabric.example.com/island",
+                        "operator": "In",
+                        "values": ["a"]
+                    }]
                 }]
             }
         })
@@ -179,7 +187,10 @@ async fn changing_access_updates_each_chunk_once_without_renaming() {
     })
     .await;
     result.unwrap();
-    let names = initial.iter().map(|s| s.name_any()).collect::<Vec<_>>();
+    let names = initial
+        .iter()
+        .map(kube::ResourceExt::name_any)
+        .collect::<Vec<_>>();
     assert_ne!(names[0], names[1]);
     let (updated, result) = publish(pool(), island(), initial, async |handle| {
         let mut slices = vec![];
@@ -212,7 +223,7 @@ async fn changing_access_updates_each_chunk_once_without_renaming() {
 async fn foreign_pool_or_target_name_blocks_only_the_conflicting_pool() {
     let created = published_slot().await;
     let mut unmarked = marked_slice("unmarked", "island-a");
-    unmarked.metadata.annotations = None;
+    unmarked.metadata_mut().annotations = None;
     let mut other_writer = marked_slice("other", "island-a");
     other_writer
         .annotations_mut()
@@ -270,7 +281,7 @@ async fn lost_writer_marker_blocks_cleanup_and_adoption() {
             assert_eq!(request.method(), http::Method::POST);
             let bytes = request.into_body().collect().await.unwrap().to_bytes();
             let mut stored = json::from_slice::<resourcev1::ResourceSlice>(&bytes).unwrap();
-            stored.metadata.annotations = None;
+            stored.metadata_mut().annotations = None;
             send.send_response(http::Response::new(client::Body::from(
                 json::to_vec(&stored).unwrap(),
             )));
@@ -390,12 +401,15 @@ async fn retry_after_conflict_rechecks_the_recreated_objects_writer() {
             assert_eq!(request.method(), method);
             assert!(request.uri().path().ends_with(&original.name_any()));
             let body = request_body_json(request).await;
-            assert_eq!(body[key]["uid"], original.metadata.uid.as_deref().unwrap());
+            assert_eq!(
+                body[key]["uid"],
+                original.metadata().uid.as_deref().unwrap()
+            );
             assert_eq!(body[key]["resourceVersion"], "8");
 
             let mut foreign = original.clone();
-            foreign.metadata.uid = Some("new-uid".into());
-            foreign.metadata.resource_version = Some("9".into());
+            foreign.metadata_mut().uid = Some("new-uid".into());
+            foreign.metadata_mut().resource_version = Some("9".into());
             foreign
                 .annotations_mut()
                 .insert(MARKER.into(), "fabric/b".into());
@@ -423,9 +437,9 @@ async fn retry_after_conflict_rechecks_the_recreated_objects_writer() {
 async fn missing_version_or_uid_prevents_replacement() {
     let original = published_slot().await;
     let mut missing_uid = original.clone();
-    missing_uid.metadata.uid = None;
+    missing_uid.metadata_mut().uid = None;
     let mut missing_version = original;
-    missing_version.metadata.resource_version = None;
+    missing_version.metadata_mut().resource_version = None;
     for invalid in [missing_uid, missing_version] {
         let (_, result) = publish(
             fabric(),

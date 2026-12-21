@@ -1,8 +1,7 @@
 //! Opt-in acceptance on a fresh disposable cluster. See multi/README.md.
-use std::process::Command;
-
 use kube::api;
 use serde::Serialize;
+use tokio::process::Command;
 
 use super::*;
 
@@ -36,7 +35,7 @@ struct Cluster {
 }
 
 impl Cluster {
-    fn kubectl(&self, args: &[&str]) -> String {
+    async fn kubectl(&self, args: &[&str]) -> String {
         let out = Command::new("kubectl")
             .current_dir(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -44,7 +43,9 @@ impl Cluster {
             ))
             .args(["--context", &self.context, "--request-timeout=135s"])
             .args(args)
+            .kill_on_drop(true)
             .output()
+            .await
             .unwrap();
         assert!(
             out.status.success(),
@@ -54,7 +55,7 @@ impl Cluster {
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
 
-    fn submit(&self, suffix: &str) {
+    async fn submit(&self, suffix: &str) {
         let dir = Utf8TempDir::new().unwrap();
         let file = dir.path().join("workload.yaml");
         let rendered = Command::new(concat!(
@@ -62,18 +63,20 @@ impl Cluster {
             "/examples/shared_fabric/multi/workload.sh"
         ))
         .args([&self.mode, suffix])
+        .kill_on_drop(true)
         .output()
+        .await
         .unwrap();
         assert!(
             rendered.status.success(),
             "{}",
             String::from_utf8_lossy(&rendered.stderr)
         );
-        fs::write(&file, rendered.stdout).unwrap();
-        self.kubectl(&["apply", "-f", file.as_str()]);
+        tokio::fs::write(&file, rendered.stdout).await.unwrap();
+        self.kubectl(&["apply", "-f", file.as_str()]).await;
     }
 
-    fn rollout(&self, namespace: &str, workload: &str) {
+    async fn rollout(&self, namespace: &str, workload: &str) {
         self.kubectl(&[
             "-n",
             namespace,
@@ -81,7 +84,8 @@ impl Cluster {
             "status",
             workload,
             "--timeout=120s",
-        ]);
+        ])
+        .await;
     }
 
     async fn pods(&self, namespace: &str, app: &str) -> Vec<corev1::Pod> {
@@ -94,7 +98,7 @@ impl Cluster {
     }
 
     async fn driver(&self) -> String {
-        self.rollout(SYSTEM, "deployment/controller");
+        self.rollout(SYSTEM, "deployment/controller").await;
         // A completed rollout can still list the previous terminal Pod.
         let pods = self
             .client
@@ -205,7 +209,7 @@ impl Cluster {
             "/var/run/kubernetes.io/dra-device-attributes/resourceclaims/{name}/fabric/{DRIVER}-metadata.json"
         );
         for pod in self.pods(NAMESPACE, name).await {
-            assert!(pod.metadata.deletion_timestamp.is_none());
+            assert!(pod.metadata().deletion_timestamp.is_none());
             let status = &pod
                 .status
                 .as_ref()
@@ -219,8 +223,9 @@ impl Cluster {
             assert!(pods.insert(node.clone(), pod.uid().unwrap()).is_none());
             let pod_name = pod.name_any();
             if self.mode == "required" {
-                let contents =
-                    self.kubectl(&["-n", NAMESPACE, "exec", &pod_name, "--", "cat", &path]);
+                let contents = self
+                    .kubectl(&["-n", NAMESPACE, "exec", &pod_name, "--", "cat", &path])
+                    .await;
                 let meta = json::from_str::<json::Value>(&contents).unwrap();
                 assert_eq!(meta["metadata"]["uid"], acquisition.uid);
                 assert_eq!(meta["metadata"]["name"], name);
@@ -237,7 +242,8 @@ impl Cluster {
             } else {
                 self.kubectl(&[
                     "-n", NAMESPACE, "exec", &pod_name, "--", "test", "!", "-e", &path,
-                ]);
+                ])
+                .await;
             }
         }
         assert_eq!(pods.len(), count);
@@ -320,22 +326,28 @@ impl Cluster {
             assert!(
                 cluster
                     .kubectl(&["get", resource, "--ignore-not-found", "-o", "name"])
+                    .await
                     .is_empty(),
                 "{resource} exists"
             );
         }
         for worker in &cluster.workers {
-            cluster.kubectl(&["label", "node", worker, "fabric.example.com/island=a"]);
+            cluster
+                .kubectl(&["label", "node", worker, "fabric.example.com/island=a"])
+                .await;
         }
-        cluster.kubectl(&["create", "namespace", SYSTEM, "--save-config"]);
-        cluster.kubectl(&["create", "-f", "backend.yaml"]);
-        cluster.kubectl(&["apply", "-k", &cluster.mode]);
+        cluster
+            .kubectl(&["create", "namespace", SYSTEM, "--save-config"])
+            .await;
+        cluster.kubectl(&["create", "-f", "backend.yaml"]).await;
+        cluster.kubectl(&["apply", "-k", &cluster.mode]).await;
         if operations == NodeOperations::Required {
-            cluster.rollout(SYSTEM, "daemonset/node");
+            cluster.rollout(SYSTEM, "daemonset/node").await;
         } else {
             assert!(
                 cluster
                     .kubectl(&["-n", SYSTEM, "get", "daemonsets", "-o", "name"])
+                    .await
                     .is_empty()
             );
         }
@@ -349,7 +361,8 @@ impl Cluster {
             "scale",
             "deployment/fabric-a",
             &format!("--replicas={count}"),
-        ]);
+        ])
+        .await;
         tokio::time::timeout(Duration::from_secs(120), async {
             loop {
                 let claim = self.claim(A).await;
@@ -382,7 +395,8 @@ impl Cluster {
             C,
             "--cascade=foreground",
             "--timeout=120s",
-        ]);
+        ])
+        .await;
         self.kubectl(&[
             "-n",
             SYSTEM,
@@ -390,7 +404,8 @@ impl Cluster {
             "deployment/controller",
             "--cascade=foreground",
             "--timeout=120s",
-        ]);
+        ])
+        .await;
         assert!(self.pods(SYSTEM, "fabric-controller").await.is_empty());
         let error = withdraw(self.client.clone(), true).await.unwrap_err();
         assert!(error.to_string().contains("remove all fixture claims"));
@@ -404,7 +419,8 @@ impl Cluster {
             B,
             C,
             "--timeout=120s",
-        ]);
+        ])
+        .await;
         withdraw(self.client.clone(), true).await.unwrap();
         assert!(self.slices().await.is_empty());
         for record in self.layout.verified(&self.client).await.unwrap().values() {
@@ -415,17 +431,17 @@ impl Cluster {
     async fn exercise(&self) {
         let controller = self.driver().await;
         eprintln!("Starting two workloads");
-        self.submit("a");
-        self.submit("b");
-        self.rollout(NAMESPACE, "deployment/fabric-a");
-        self.rollout(NAMESPACE, "deployment/fabric-b");
+        self.submit("a").await;
+        self.submit("b").await;
+        self.rollout(NAMESPACE, "deployment/fabric-a").await;
+        self.rollout(NAMESPACE, "deployment/fabric-b").await;
         let inventory = self.inventory().await;
         let a = self.active(A, 2).await;
         let b = self.active(B, 2).await;
         assert_ne!(a.acquisition.device, b.acquisition.device);
         assert_ne!(a.acquisition.uid, b.acquisition.uid);
         eprintln!("A and B active: {a:?}, {b:?}");
-        self.submit("c");
+        self.submit("c").await;
         self.kubectl(&[
             "-n",
             NAMESPACE,
@@ -435,10 +451,12 @@ impl Cluster {
             "app=fabric-c",
             "--for=condition=PodScheduled=false",
             "--timeout=60s",
-        ]);
+        ])
+        .await;
         let waiting = self.waiting().await;
         assert_eq!(self.active(B, 2).await, b);
-        self.kubectl(&["-n", SYSTEM, "rollout", "restart", "deployment/controller"]);
+        self.kubectl(&["-n", SYSTEM, "rollout", "restart", "deployment/controller"])
+            .await;
         let restarted = self.driver().await;
         assert_ne!(controller, restarted);
         assert_eq!(self.inventory().await, inventory);
@@ -459,7 +477,7 @@ impl Cluster {
         assert_eq!(self.active(B, 2).await, b);
         eprintln!("Scaling A to zero");
         self.scale_a(0).await;
-        self.rollout(NAMESPACE, "deployment/fabric-c");
+        self.rollout(NAMESPACE, "deployment/fabric-c").await;
         let released = self.claim(A).await;
         assert_eq!(released.uid().unwrap(), a.acquisition.uid);
         assert!(

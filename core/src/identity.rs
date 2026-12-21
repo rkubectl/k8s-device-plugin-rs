@@ -51,9 +51,11 @@ fn valid_dns_component(s: &str) -> bool {
         && !s.starts_with('-')
         && !s.ends_with('-')
 }
+
 fn valid_subdomain(s: &str) -> bool {
     !s.is_empty() && s.len() <= 244 && s.split('.').all(valid_dns_component)
 }
+
 fn valid_suffix(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 63
@@ -62,6 +64,7 @@ fn valid_suffix(s: &str) -> bool {
         && s.as_bytes()[0].is_ascii_alphanumeric()
         && s.as_bytes()[s.len() - 1].is_ascii_alphanumeric()
 }
+
 fn validate_resource(value: &str) -> Result<(), ExtendedResourceNameError> {
     use ExtendedResourceNameError as Error;
     if value.is_empty() {
@@ -87,6 +90,7 @@ fn validate_resource(value: &str) -> Result<(), ExtendedResourceNameError> {
     }
     Ok(())
 }
+
 fn validate_id(value: &str) -> Result<(), DeviceIdError> {
     if value.is_empty() {
         Err(DeviceIdError::Empty)
@@ -103,50 +107,62 @@ macro_rules! identity {
         #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         $(#[$extra])*
         pub struct $name(String);
+
         impl $name {
             #[must_use]
             pub fn as_str(&self) -> &str {
                 &self.0
             }
+
             #[must_use]
             pub fn into_string(self) -> String {
                 self.0
             }
         }
+
         impl TryFrom<String> for $name {
             type Error = $error;
+
             fn try_from(value: String) -> Result<Self, Self::Error> {
                 $validate(&value)?;
                 Ok(Self(value))
             }
         }
+
         impl TryFrom<&str> for $name {
             type Error = $error;
+
             fn try_from(value: &str) -> Result<Self, Self::Error> {
                 Self::try_from(value.to_owned())
             }
         }
+
         impl FromStr for $name {
             type Err = $error;
+
             fn from_str(value: &str) -> Result<Self, Self::Err> {
                 Self::try_from(value)
             }
         }
+
         impl From<$name> for String {
             fn from(value: $name) -> Self {
                 value.0
             }
         }
+
         impl AsRef<str> for $name {
             fn as_ref(&self) -> &str {
                 self.as_str()
             }
         }
+
         impl Borrow<str> for $name {
             fn borrow(&self) -> &str {
                 self.as_str()
             }
         }
+
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(self.as_str())
@@ -174,8 +190,11 @@ identity!(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::collections::BTreeMap;
+
+    use serde_json as json;
+
+    use super::*;
 
     #[test]
     fn device_id_preserves_non_dns_and_byte_boundaries() {
@@ -265,14 +284,9 @@ mod tests {
     #[test]
     fn resource_name_serde_checks_and_preserves_values() {
         let value = "example.com/GPU.v_1";
-        let name: ExtendedResourceName = serde_json::from_str("\"example.com/GPU.v_1\"").unwrap();
+        let name = json::from_str::<ExtendedResourceName>("\"example.com/GPU.v_1\"").unwrap();
         assert_eq!(name.as_str(), value);
-        assert_eq!(
-            serde_json::to_string(&name).unwrap(),
-            "\"example.com/GPU.v_1\""
-        );
-        assert!(
-            serde_json::from_str::<ExtendedResourceName>("\"requests.example.com/GPU\"").is_err()
-        );
+        assert_eq!(json::to_string(&name).unwrap(), "\"example.com/GPU.v_1\"");
+        assert!(json::from_str::<ExtendedResourceName>("\"requests.example.com/GPU\"").is_err());
     }
 }

@@ -50,9 +50,10 @@ impl Endpoint {
                 .map_err(|error| PrepareError::ResolutionFailed(error.to_string()))
         };
         let current = read().await?;
-        if current.metadata.uid.as_ref() != Some(&claim.uid)
-            || current.metadata.name.as_ref() != Some(&claim.name)
-            || current.metadata.deletion_timestamp.is_some()
+        let metadata = current.metadata();
+        if metadata.uid.as_ref() != Some(&claim.uid)
+            || metadata.name.as_ref() != Some(&claim.name)
+            || metadata.deletion_timestamp.is_some()
             || !slot.allocated(&current)
         {
             return Err(unavailable());
@@ -116,7 +117,7 @@ pub(super) fn service(
 }
 
 pub(super) async fn run(client: kube::Client, multi: bool) -> io::Result<()> {
-    let driver: DriverName = DRIVER.parse().map_err(io::Error::other)?;
+    let driver = DRIVER.parse::<DriverName>().map_err(io::Error::other)?;
     let directory = Utf8Path::new(dra::KUBELET_PLUGINS_PATH).join(DRIVER);
     let registration = DraRegistrationServer::new(&driver, directory.join("plugin.sock"));
     // The deployment mounts the three host directories. Only the controller

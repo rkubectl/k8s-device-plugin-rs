@@ -236,7 +236,7 @@ mod tests {
         let mut claim = resourcev1::ResourceClaim {
             status: Some(resourcev1::ResourceClaimStatus {
                 allocation: Some(resourcev1::AllocationResult {
-                    devices: Some(resourcev1::DeviceAllocationResult::default()),
+                    devices: Some(default()),
                     ..default()
                 }),
                 ..default()

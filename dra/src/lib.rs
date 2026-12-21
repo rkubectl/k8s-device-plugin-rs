@@ -18,15 +18,14 @@ use std::time::Duration;
 
 use camino::Utf8Path;
 use camino::Utf8PathBuf;
-use serde_json as json;
-use tokio::net;
-use tokio::task;
-use tonic::transport;
-
 use k8s_openapi::Metadata as _;
 use k8s_openapi::api::resource::v1 as resourcev1;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1 as metav1;
 use kube::ResourceExt as _;
+use serde_json as json;
+use tokio::net;
+use tokio::task;
+use tonic::transport;
 
 pub use k8s_device_plugin_dra_controller::ClaimDeviceStatus;
 pub use k8s_device_plugin_dra_controller::ClaimDeviceStatusError;
@@ -56,7 +55,6 @@ use k8s_device_plugin_dra_core::PrepareError;
 use k8s_device_plugin_dra_core::PreparedDevice;
 use k8s_device_plugin_dra_core::ResolvedClaim;
 use k8s_device_plugin_dra_core::ResourceHealthReporter;
-
 use k8s_device_plugin_proto::dra;
 
 pub use claim::ClaimResolver;

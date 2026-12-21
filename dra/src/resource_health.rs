@@ -322,8 +322,7 @@ mod tests {
     }
 
     async fn connect(socket_path: &Utf8Path) -> tonic::Result<transport::Channel> {
-        let socket_path = socket_path.to_path_buf();
-        let connector_path = socket_path.clone();
+        let connector_path = socket_path.to_path_buf();
         let endpoint = transport::Endpoint::try_from("http://[::]:50051").map_err(|err| {
             tonic::Status::internal(format!("build resource-health endpoint: {err}"))
         })?;
@@ -335,8 +334,7 @@ mod tests {
             .await
             .map_err(|err| {
                 tonic::Status::unavailable(format!(
-                    "failed to connect to resource-health socket {}: {err}",
-                    socket_path
+                    "failed to connect to resource-health socket {socket_path}: {err}"
                 ))
             })?;
         Ok(channel)

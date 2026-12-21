@@ -8,12 +8,12 @@ use std::io;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use k8s_openapi::Metadata as _;
 use k8s_openapi::api::core::v1 as corev1;
 use serde_json as json;
 
 use k8s_device_plugin_dra_controller::ClusterAccess;
 use k8s_device_plugin_dra_controller::KubeClientExt as _;
-use k8s_device_plugin_dra_controller::ResourceSlicePublisher;
 use k8s_device_plugin_dra_core::DeviceName;
 use k8s_device_plugin_dra_fabric::FabricPool;
 use k8s_device_plugin_dra_fabric::FabricSlot;
@@ -35,6 +35,7 @@ const NAMESPACE: &str = "fabric-example";
 const POOL: &str = "island-a";
 const SLOT: &str = "slot-0";
 const WRITER: &str = "fabric-example";
+const MULTI_WRITER: &str = "fabric-multi";
 
 fn default<T: Default>() -> T {
     T::default()
@@ -60,7 +61,7 @@ struct Layout {
 impl Layout {
     fn new(multi: bool, operations: NodeOperations) -> io::Result<Self> {
         if multi {
-            Self::configured(&PAIR, "fabric-multi", operations)
+            Self::configured(&PAIR, MULTI_WRITER, operations)
         } else {
             Self::configured(&[SINGLE], WRITER, operations)
         }
@@ -126,12 +127,8 @@ impl Layout {
     }
 }
 
-fn publisher(
-    client: kube::Client,
-    pool: &FabricPool,
-    writer: &str,
-) -> io::Result<ResourceSlicePublisher> {
-    let selector = corev1::NodeSelector {
+fn island() -> ClusterAccess {
+    ClusterAccess::NodeSelector(corev1::NodeSelector {
         node_selector_terms: vec![corev1::NodeSelectorTerm {
             match_expressions: Some(vec![corev1::NodeSelectorRequirement {
                 key: "fabric.example.com/island".into(),
@@ -140,9 +137,7 @@ fn publisher(
             }]),
             ..default()
         }],
-    };
-    pool.publisher(client, writer, ClusterAccess::NodeSelector(selector))
-        .map_err(io::Error::other)
+    })
 }
 
 async fn withdraw(client: kube::Client, multi: bool) -> io::Result<()> {
@@ -174,7 +169,10 @@ async fn controller(
 ) -> io::Result<()> {
     let layout = Layout::new(multi, operations)?;
     layout.verified(&client).await?;
-    let publication = publisher(client.clone(), &layout.pool, layout.writer)?;
+    let publication = layout
+        .pool
+        .publisher(client.clone(), layout.writer, island())
+        .map_err(io::Error::other)?;
     // Fail startup on an unsupported skip policy before reconciling claims.
     if operations == NodeOperations::SkipAll {
         publication.publish_once().await.map_err(io::Error::other)?;

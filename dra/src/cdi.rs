@@ -40,6 +40,7 @@ mod tests {
     use serde_json as json;
 
     use super::*;
+    use crate::default;
 
     #[test]
     fn environment_specs_preserve_pretty_wire_bytes_and_omit_mounts() {
@@ -48,7 +49,7 @@ mod tests {
             devices: vec![Device {
                 container_edits: ContainerEdits {
                     env: vec!["DEVICE=widget-0".into(), "MEMBERS=left,right".into()],
-                    ..Default::default()
+                    ..default()
                 },
                 name: "widget-0".into(),
             }],

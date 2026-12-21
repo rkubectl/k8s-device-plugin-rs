@@ -60,8 +60,8 @@ impl DroppedFields {
     ) -> Option<(&'a resourcev1::ResourceSlice, &'a resourcev1::ResourceSlice)> {
         let current = existing.get(&self.name)?;
         let (_, wanted) = desired.iter().find(|(name, _)| *name == self.name)?;
-        if self.stored.metadata.uid != current.metadata.uid
-            || self.stored.metadata.resource_version != current.metadata.resource_version
+        if self.stored.metadata().uid != current.metadata().uid
+            || self.stored.metadata().resource_version != current.metadata().resource_version
             || self.stored.spec != canonicalize_slice_spec(current.spec.clone())
             || self.desired != canonicalize_slice_spec(wanted.spec.clone())
         {
@@ -95,7 +95,7 @@ impl ResourceSlicePublisher {
             failure.checked = Instant::now();
             let mut probe = wanted.clone();
             self.scope
-                .prepare_replacement(&mut probe, current.metadata.clone())?;
+                .prepare_replacement(&mut probe, current.metadata().clone())?;
             probe.spec.pool.generation = generation;
             (failure.name.clone(), probe)
         };

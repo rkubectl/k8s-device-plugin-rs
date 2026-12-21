@@ -848,19 +848,36 @@ mod tests {
         let publisher = ClaimDeviceStatusPublisher::new(client, DRIVER.parse().unwrap())
             .with_field_manager("status-cleanup");
         let preserved = json::json!([
-            {"driver": "other.example.com", "pool": "widget-pool", "device": "widget-0", "data": {"foreign": true}},
-            {"driver": DRIVER, "pool": "other-pool", "device": "widget-0"},
-            {"driver": DRIVER, "pool": "widget-pool", "device": "widget-1"},
-            {"driver": DRIVER, "pool": "widget-pool", "device": "widget-0", "shareID": "other-share"}
+            {
+                "driver": "other.example.com",
+                "pool": "widget-pool",
+                "device": "widget-0",
+                "data": {"foreign": true}
+            },
+            {
+                "driver": DRIVER,
+                "pool": "other-pool",
+                "device": "widget-0"
+            },
+            {
+                "driver": DRIVER,
+                "pool": "widget-pool",
+                "device": "widget-1"
+            },
+            {
+                "driver": DRIVER,
+                "pool": "widget-pool",
+                "device": "widget-0",
+                "shareID": "other-share"
+            }
         ]);
-        let expected = preserved.clone();
         let responder = tokio::spawn(async move {
             let mut devices = preserved.as_array().unwrap().clone();
             devices.push(ready_device_status());
             let mut shared = ready_device_status();
             shared["shareID"] = json::json!("removed-share");
             devices.push(shared);
-            let mut current = allocated_claim(json::json!(devices));
+            let mut current = allocated_claim(json::Value::Array(devices));
             // Withdrawal must work even after the allocation is gone.
             current["status"]["allocation"] = json::Value::Null;
             let (_, send) = handle.next_request().await.unwrap();
@@ -874,7 +891,7 @@ mod tests {
             let patch = read_patch(request).await;
             assert_eq!(patch["metadata"]["uid"], "claim-uid");
             assert_eq!(patch["metadata"]["resourceVersion"], "1");
-            assert_eq!(patch["status"]["devices"], expected);
+            assert_eq!(patch["status"]["devices"], preserved);
             assert!(patch.get("spec").is_none());
             assert!(patch["status"].get("allocation").is_none());
             send.send_response(response(200, current));
@@ -939,7 +956,11 @@ mod tests {
         for devices in [
             json::Value::Null,
             json::json!([]),
-            json::json!([{"driver": "other.example.com", "pool": "widget-pool", "device": "widget-0"}]),
+            json::json!([{
+                "driver": "other.example.com",
+                "pool": "widget-pool",
+                "device": "widget-0"
+            }]),
         ] {
             let (client, mut handle) = mock_kube_client();
             let publisher = ClaimDeviceStatusPublisher::new(client, DRIVER.parse().unwrap());
@@ -966,7 +987,12 @@ mod tests {
         let publisher = ClaimDeviceStatusPublisher::new(client, DRIVER.parse().unwrap());
         let responder = tokio::spawn(async move {
             for version in ["1", "2"] {
-                let foreign = json::json!({"driver": "other.example.com", "pool": "p", "device": "d", "data": {"version": version}});
+                let foreign = json::json!({
+                    "driver": "other.example.com",
+                    "pool": "p",
+                    "device": "d",
+                    "data": {"version": version}
+                });
                 let mut current =
                     allocated_claim(json::json!([ready_device_status(), foreign.clone()]));
                 current["metadata"]["resourceVersion"] = json::json!(version);
@@ -1113,9 +1139,25 @@ mod tests {
         let publisher = ClaimDeviceStatusPublisher::new(client, DRIVER.parse().unwrap());
         let responder = tokio::spawn(async move {
             let preserved = json::json!([
-                {"driver": DRIVER, "pool": "widget-pool", "device": "widget-1", "data": {"keep": true}},
-                {"driver": "other.example.com", "pool": "widget-pool", "device": "widget-0", "data": {"foreign": true}},
-                {"driver": DRIVER, "pool": "widget-pool", "device": "widget-0", "shareID": "00000000-0000-0000-0000-000000000001", "data": {"shared": true}}
+                {
+                    "driver": DRIVER,
+                    "pool": "widget-pool",
+                    "device": "widget-1",
+                    "data": {"keep": true}
+                },
+                {
+                    "driver": "other.example.com",
+                    "pool": "widget-pool",
+                    "device": "widget-0",
+                    "data": {"foreign": true}
+                },
+                {
+                    "driver": DRIVER,
+                    "pool": "widget-pool",
+                    "device": "widget-0",
+                    "shareID": "00000000-0000-0000-0000-000000000001",
+                    "data": {"shared": true}
+                }
             ]);
             let mut current = allocated_claim(preserved.clone());
             // Model the array-replacement semantics of JSON merge patch, not SSA.
@@ -1163,7 +1205,12 @@ mod tests {
             let (patch, send) = handle.next_request().await.expect("initial patch");
             assert_eq!(read_patch(patch).await["metadata"]["resourceVersion"], "1");
             send.send_response(conflict_response());
-            let foreign = json::json!({"driver": "other.example.com", "pool": "p", "device": "d", "data": {"new": true}});
+            let foreign = json::json!({
+                "driver": "other.example.com",
+                "pool": "p",
+                "device": "d",
+                "data": {"new": true}
+            });
             let mut current = allocated_claim(json::json!([foreign.clone()]));
             current["metadata"]["resourceVersion"] = json::json!("2");
             let (_get, send) = handle.next_request().await.expect("reread after conflict");
@@ -1273,7 +1320,10 @@ mod tests {
         let mut desired = status();
         desired.data = Some(json::from_str(r#"{ "b": 2, "a": 1 }"#).expect("valid JSON"));
         let current = json::from_value(allocated_claim(json::json!([{
-            "driver": DRIVER, "pool": "widget-pool", "device": "widget-0", "data": {"a": 1, "b": 2}
+            "driver": DRIVER,
+            "pool": "widget-pool",
+            "device": "widget-0",
+            "data": {"a": 1, "b": 2}
         }])))
         .expect("valid claim");
         assert!(publisher.statuses_are_current(
@@ -1318,8 +1368,11 @@ mod tests {
         let (client, mut handle) = mock_kube_client();
         let publisher = ClaimDeviceStatusPublisher::new(client, DRIVER.parse().unwrap());
         let current = ready_device_status();
-        let foreign =
-            json::json!({"driver":"other.example.com", "pool":"other", "device":"foreign"});
+        let foreign = json::json!({
+            "driver": "other.example.com",
+            "pool": "other",
+            "device": "foreign"
+        });
         let script = async {
             let (_, send) = handle.next_request().await.unwrap();
             send.send_response(response(

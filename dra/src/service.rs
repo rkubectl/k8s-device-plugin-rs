@@ -324,14 +324,9 @@ impl dra::v1::DraPlugin for DraPluginService {
         &self,
         request: tonic::Request<dra::v1::NodeUnprepareResourcesRequest>,
     ) -> tonic::Result<tonic::Response<dra::v1::NodeUnprepareResourcesResponse>> {
-        let claim_refs = request
-            .into_inner()
-            .claims
-            .into_iter()
-            .map(claim_from_wire)
-            .collect::<Vec<_>>();
+        let claim_refs = request.into_inner().claims.into_iter().map(claim_from_wire);
 
-        let claims = futures::future::join_all(claim_refs.into_iter().map(|claim_ref| {
+        let claims = futures::future::join_all(claim_refs.map(|claim_ref| {
             let preparer = Arc::clone(&self.preparer);
             let metadata = self.metadata.clone();
             async move {

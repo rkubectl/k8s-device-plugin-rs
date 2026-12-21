@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::io;
 
 use async_trait::async_trait;
+use k8s_openapi::Metadata as _;
 use k8s_openapi::api::resource::v1 as resourcev1;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1 as metav1;
 use k8s_openapi::apimachinery::pkg::runtime;
@@ -67,9 +68,10 @@ impl Owner {
 
     #[must_use]
     pub fn matches(&self, claim: &resourcev1::ResourceClaim) -> bool {
-        claim.metadata.namespace.as_ref() == Some(&self.namespace)
-            && claim.metadata.name.as_ref() == Some(&self.name)
-            && claim.metadata.uid.as_ref() == Some(&self.uid)
+        let metadata = claim.metadata();
+        metadata.namespace.as_ref() == Some(&self.namespace)
+            && metadata.name.as_ref() == Some(&self.name)
+            && metadata.uid.as_ref() == Some(&self.uid)
     }
 }
 
@@ -151,35 +153,25 @@ enum Marker {
     Ready,
 }
 
-struct Inventory(Vec<FabricSlot>);
+// A publisher retains only the inventory projection. Claim and backend
+// settings stay with the reconciler. An empty map withdraws the whole pool.
+#[derive(Default)]
+struct Inventory(BTreeMap<PoolName, Vec<InventoryDevice>>);
 
 #[async_trait]
 impl ResourcePool for Inventory {
     async fn devices(&self) -> BTreeMap<PoolName, Vec<PoolDevice>> {
-        let Some(slot) = self.0.first() else {
-            return BTreeMap::new();
-        };
-        BTreeMap::from([(
-            slot.pool.clone(),
-            self.0
-                .iter()
-                .map(|s| PoolDevice::new(s.device.clone()))
-                .collect(),
-        )])
+        self.0
+            .iter()
+            .map(|(pool, devices)| {
+                let devices = devices.iter().map(|item| item.device.clone()).collect();
+                (pool.clone(), devices)
+            })
+            .collect()
     }
 
     async fn inventory(&self) -> BTreeMap<PoolName, Vec<InventoryDevice>> {
-        let Some(slot) = self.0.first() else {
-            return BTreeMap::new();
-        };
-        let devices = self
-            .0
-            .iter()
-            .map(|s| {
-                InventoryDevice::new(PoolDevice::new(s.device.clone())).with_binding(s.binding())
-            })
-            .collect();
-        BTreeMap::from([(slot.pool.clone(), devices)])
+        self.0.clone()
     }
 }
 
@@ -195,7 +187,28 @@ impl FabricSlot {
         writer: impl Into<String>,
         access: ClusterAccess,
     ) -> kube::Result<ResourceSlicePublisher> {
-        FabricPool::from(self.clone()).publisher(client, writer, access)
+        self.publish_devices(client, writer, access, [self.device.clone()])
+    }
+
+    fn publish_devices(
+        &self,
+        client: kube::Client,
+        writer: impl Into<String>,
+        access: ClusterAccess,
+        devices: impl IntoIterator<Item = DeviceName>,
+    ) -> kube::Result<ResourceSlicePublisher> {
+        let devices = devices
+            .into_iter()
+            .map(|name| InventoryDevice::new(PoolDevice::new(name)).with_binding(self.binding()))
+            .collect();
+        ResourceSlicePublisher::for_cluster(
+            client,
+            self.driver.clone(),
+            writer,
+            access,
+            Inventory(BTreeMap::from([(self.pool.clone(), devices)])),
+        )?
+        .with_node_operations(self.operations)
     }
 
     /// Withdraw this writer's entire inventory after stopping publication,
@@ -226,7 +239,7 @@ impl FabricSlot {
             self.driver.clone(),
             writer,
             ClusterAccess::AllNodes,
-            Inventory(Vec::new()),
+            Inventory::default(),
         )
         .map_err(io::Error::other)?
         .publish_once()
@@ -281,7 +294,7 @@ impl FabricSlot {
     ) -> io::Result<bool> {
         snapshot.state().validate(&self.namespace)?;
         Ok(!snapshot.epoch().is_empty()
-            && claim.metadata.deletion_timestamp.is_none()
+            && claim.metadata().deletion_timestamp.is_none()
             && self.allocated(claim)
             && matches!(snapshot.state(), State::Active(owner) if owner.matches(claim))
             && self.marker(claim, snapshot.epoch())? == Marker::Ready)
@@ -293,7 +306,7 @@ impl FabricSlot {
         let Some([device]) = claim.allocation_results() else {
             return false;
         };
-        claim.metadata.namespace.as_deref() == Some(self.namespace.as_str())
+        claim.metadata().namespace.as_deref() == Some(self.namespace.as_str())
             && device.driver == self.driver.as_str()
             && device.pool == self.pool.as_str()
             && device.device == self.device.as_str()
@@ -333,11 +346,11 @@ impl FabricSlot {
             }) {
                 continue;
             }
+            let metadata = claim.metadata();
             if !self.allocated(claim)
-                || claim.metadata.name.as_deref().is_none_or(str::is_empty)
-                || claim.metadata.uid.as_deref().is_none_or(str::is_empty)
-                || claim
-                    .metadata
+                || metadata.name.as_deref().is_none_or(str::is_empty)
+                || metadata.uid.as_deref().is_none_or(str::is_empty)
+                || metadata
                     .resource_version
                     .as_deref()
                     .is_none_or(str::is_empty)
@@ -378,7 +391,7 @@ impl FabricSlot {
         {
             return Ok(Marker::Absent);
         }
-        let uid = claim.metadata.uid.as_deref().ok_or_else(invalid)?;
+        let uid = claim.metadata().uid.as_deref().ok_or_else(invalid)?;
         if entry
             .data
             .as_ref()
@@ -421,8 +434,8 @@ impl FabricSlot {
                 devices.len() - 1
             });
         let entry = &mut devices[index];
-        let uid = claim
-            .metadata
+        let metadata = claim.metadata();
+        let uid = metadata
             .uid
             .as_deref()
             .ok_or_else(|| io::Error::other("missing claim UID"))?;
@@ -449,7 +462,7 @@ impl FabricSlot {
                     "Waiting for activation"
                 }
                 .into(),
-                observed_generation: claim.metadata.generation,
+                observed_generation: metadata.generation,
                 last_transition_time: previous
                     .map(|i| &conditions[i])
                     .filter(|c| c.status == status)
@@ -465,7 +478,7 @@ impl FabricSlot {
         let patch = json::json!({
             "metadata": {
                 "uid": uid,
-                "resourceVersion": claim.metadata.resource_version
+                "resourceVersion": metadata.resource_version
             },
             "status": { "devices": devices }
         });
@@ -545,7 +558,7 @@ impl FabricSlot {
         let Some(claim) = self.holder(items)? else {
             return backend.release().await;
         };
-        if claim.metadata.deletion_timestamp.is_some() {
+        if claim.metadata().deletion_timestamp.is_some() {
             return Ok(());
         }
         let marker = self.marker(claim, backend.epoch())?;
@@ -557,7 +570,7 @@ impl FabricSlot {
                 backend.reserve(Owner::try_from(claim)?, revision).await
             }
             State::Pending { owner, revision } if owner.matches(claim) => match marker {
-                Marker::Absent if claim.metadata.resource_version.as_ref() == Some(revision) => {
+                Marker::Absent if claim.metadata().resource_version.as_ref() == Some(revision) => {
                     self.report(client, claim, backend.epoch(), false).await
                 }
                 Marker::Absent => backend.release().await,

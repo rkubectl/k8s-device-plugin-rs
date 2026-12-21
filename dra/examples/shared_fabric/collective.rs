@@ -30,10 +30,11 @@ struct Arrival {
 
 impl Arrival {
     fn from_pod(pod: &corev1::Pod, name: &str) -> io::Result<Option<Self>> {
+        let metadata = pod.metadata();
         let status = pod.status.as_ref();
         if pod.name_any() != name
-            || pod.metadata.namespace.as_deref() != Some(NAMESPACE)
-            || pod.metadata.deletion_timestamp.is_some()
+            || metadata.namespace.as_deref() != Some(NAMESPACE)
+            || metadata.deletion_timestamp.is_some()
             || !matches!(
                 status.and_then(|s| s.phase.as_deref()),
                 Some("Pending" | "Running")
@@ -71,7 +72,7 @@ impl Arrival {
         if arrival.version != 1
             || arrival.pod_uid.is_empty()
             || arrival.node.is_empty()
-            || pod.metadata.uid.as_ref() != Some(&arrival.pod_uid)
+            || metadata.uid.as_ref() != Some(&arrival.pod_uid)
             || spec.node_name.as_ref() != Some(&arrival.node)
         {
             return Err(io::Error::other("arrival does not match Pod"));

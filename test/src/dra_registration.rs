@@ -1,4 +1,4 @@
-use k8s_device_plugin_proto::dra::registration;
+use k8s_device_plugin_proto::dra;
 
 use super::*;
 
@@ -11,13 +11,13 @@ use super::*;
 /// is the client.
 #[derive(Debug)]
 pub struct MockRegistrationClient {
-    inner: registration::RegistrationClient<transport::Channel>,
+    inner: dra::registration::RegistrationClient<transport::Channel>,
 }
 
 impl MockRegistrationClient {
     pub async fn connect(path: impl AsRef<Utf8Path>) -> tonic::Result<Self> {
-        let socket_path = Utf8PathBuf::from(path.as_ref());
-        let connector_path = socket_path.clone();
+        let socket_path = path.as_ref();
+        let connector_path = socket_path.to_path_buf();
 
         let endpoint = transport::Endpoint::try_from("http://[::]:50051").map_err(|err| {
             tonic::Status::internal(format!("failed to build registration endpoint: {err}"))
@@ -31,21 +31,20 @@ impl MockRegistrationClient {
             .await
             .map_err(|err| {
                 tonic::Status::unavailable(format!(
-                    "failed to connect to registration socket {}: {err}",
-                    socket_path
+                    "failed to connect to registration socket {socket_path}: {err}"
                 ))
             })?;
 
         Ok(Self {
-            inner: registration::RegistrationClient::new(channel),
+            inner: dra::registration::RegistrationClient::new(channel),
         })
     }
 
-    pub async fn get_info(&mut self) -> tonic::Result<registration::PluginInfo> {
+    pub async fn get_info(&mut self) -> tonic::Result<dra::registration::PluginInfo> {
         self.inner
-            .get_info(tonic::Request::new(registration::InfoRequest {}))
+            .get_info(tonic::Request::new(dra::registration::InfoRequest {}))
             .await
-            .map(|r| r.into_inner())
+            .map(tonic::Response::into_inner)
     }
 
     pub async fn notify_registration_status(
@@ -53,7 +52,7 @@ impl MockRegistrationClient {
         plugin_registered: bool,
         error: &str,
     ) -> tonic::Result<()> {
-        let request = registration::RegistrationStatus {
+        let request = dra::registration::RegistrationStatus {
             plugin_registered,
             error: error.to_string(),
         };
@@ -69,26 +68,26 @@ impl MockRegistrationClient {
 /// `DraRegistrationServer` implementation.
 #[derive(Debug, Default)]
 pub struct FakeRegistration {
-    pub plugin_info: registration::PluginInfo,
-    pub notifications: Arc<Mutex<Vec<registration::RegistrationStatus>>>,
+    pub plugin_info: dra::registration::PluginInfo,
+    pub notifications: Arc<Mutex<Vec<dra::registration::RegistrationStatus>>>,
 }
 
 #[tonic::async_trait]
-impl registration::Registration for FakeRegistration {
+impl dra::registration::Registration for FakeRegistration {
     async fn get_info(
         &self,
-        _request: tonic::Request<registration::InfoRequest>,
-    ) -> tonic::Result<tonic::Response<registration::PluginInfo>> {
+        _request: tonic::Request<dra::registration::InfoRequest>,
+    ) -> tonic::Result<tonic::Response<dra::registration::PluginInfo>> {
         Ok(tonic::Response::new(self.plugin_info.clone()))
     }
 
     async fn notify_registration_status(
         &self,
-        request: tonic::Request<registration::RegistrationStatus>,
-    ) -> tonic::Result<tonic::Response<registration::RegistrationStatusResponse>> {
+        request: tonic::Request<dra::registration::RegistrationStatus>,
+    ) -> tonic::Result<tonic::Response<dra::registration::RegistrationStatusResponse>> {
         self.notifications.lock().await.push(request.into_inner());
         Ok(tonic::Response::new(
-            registration::RegistrationStatusResponse {},
+            dra::registration::RegistrationStatusResponse {},
         ))
     }
 }
@@ -98,7 +97,7 @@ pub struct MockRegistrationServer {
     // Kept alive so the temp dir (and its socket) are removed on drop.
     _socket_dir: Utf8TempDir,
     socket_path: Utf8PathBuf,
-    notifications: Arc<Mutex<Vec<registration::RegistrationStatus>>>,
+    notifications: Arc<Mutex<Vec<dra::registration::RegistrationStatus>>>,
     server_handle: task::JoinHandle<Result<(), transport::Error>>,
 }
 
@@ -107,7 +106,7 @@ impl MockRegistrationServer {
         &self.socket_path
     }
 
-    pub async fn collected_notifications(&self) -> Vec<registration::RegistrationStatus> {
+    pub async fn collected_notifications(&self) -> Vec<dra::registration::RegistrationStatus> {
         self.notifications.lock().await.clone()
     }
 
@@ -117,7 +116,7 @@ impl MockRegistrationServer {
 }
 
 pub fn start_mock_registration_server(
-    plugin_info: registration::PluginInfo,
+    plugin_info: dra::registration::PluginInfo,
 ) -> MockRegistrationServer {
     let fake = FakeRegistration {
         plugin_info,
@@ -131,7 +130,7 @@ pub fn start_mock_registration_server(
     let listener = net::UnixListener::bind(&socket_path).expect("bind unix socket");
     let incoming = UnixListenerStream::new(listener);
     let server =
-        transport::Server::builder().add_service(registration::RegistrationServer::new(fake));
+        transport::Server::builder().add_service(dra::registration::RegistrationServer::new(fake));
     let server_handle = tokio::spawn(server.serve_with_incoming(incoming));
 
     MockRegistrationServer {
@@ -148,7 +147,7 @@ mod tests {
 
     #[tokio::test]
     async fn get_info_returns_the_configured_plugin_info() {
-        let plugin_info = registration::PluginInfo {
+        let plugin_info = dra::registration::PluginInfo {
             r#type: "DRAPlugin".to_string(),
             name: "example.com/widget".to_string(),
             endpoint: "plugin.sock".to_string(),
@@ -167,7 +166,7 @@ mod tests {
 
     #[tokio::test]
     async fn notify_registration_status_is_collected() {
-        let server = start_mock_registration_server(registration::PluginInfo::default());
+        let server = start_mock_registration_server(default());
 
         let mut client = MockRegistrationClient::connect(server.socket_path())
             .await

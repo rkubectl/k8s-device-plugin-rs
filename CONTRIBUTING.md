@@ -42,6 +42,9 @@ than duplicate an existing constructor.
 
 ## Review checklist
 
+- Check import groups, module aliases, inferred defaults, diagnostics and
+  test fixtures against [AGENTS.md](AGENTS.md). Inspect code inside schema
+  macros and JSON literals directly because rustfmt can leave them untouched.
 - Does the behavior have a responsible type? Is it already provided by an
   existing method, constructor, builder or standard trait?
 - Does a conversion's ownership, fallibility and meaning fit `From`,
@@ -70,6 +73,12 @@ consumer checks. Direct Cargo commands use
 `K8S_OPENAPI_ENABLED_VERSION=1.36` or `1.37` when OpenAPI is enabled; classic
 and schema-free core/Quantity consumers must continue to work without it.
 Run schema builds sequentially or use isolated target directories.
+
+`mise run clippy` checks both ordinary targets and the example test
+harnesses. Keep the separate `--examples --profile test` pass in local
+and hosted CI. The ordinary `--all-targets` pass compiles examples as
+binaries and can miss their `#[cfg(test)]` code. CI runs both passes
+with default and all features on each supported schema.
 
 The independent core consumer check exercises default, minimal and all core
 features without a Kubernetes schema and rejects transport/API dependencies.

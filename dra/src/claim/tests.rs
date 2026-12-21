@@ -110,11 +110,36 @@ async fn resolve_scopes_opaque_configs_to_the_driver_and_each_allocation_request
             "allocation": {
                 "devices": {
                     "results": [
-                        { "driver": "example.com", "pool": "pool", "device": "widget-0", "request": "widget/preferred" },
-                        { "driver": "example.com", "pool": "pool", "device": "widget-1", "request": "ordinary" },
-                        { "driver": "example.com", "pool": "pool", "device": "widget-2", "request": "" },
-                        { "driver": "foreign.example.com", "pool": "pool", "device": "widget-3", "request": "widget/preferred" },
-                        { "driver": "Example.com", "pool": "pool", "device": "widget-4", "request": "widget/preferred" }
+                        {
+                            "driver": "example.com",
+                            "pool": "pool",
+                            "device": "widget-0",
+                            "request": "widget/preferred"
+                        },
+                        {
+                            "driver": "example.com",
+                            "pool": "pool",
+                            "device": "widget-1",
+                            "request": "ordinary"
+                        },
+                        {
+                            "driver": "example.com",
+                            "pool": "pool",
+                            "device": "widget-2",
+                            "request": ""
+                        },
+                        {
+                            "driver": "foreign.example.com",
+                            "pool": "pool",
+                            "device": "widget-3",
+                            "request": "widget/preferred"
+                        },
+                        {
+                            "driver": "Example.com",
+                            "pool": "pool",
+                            "device": "widget-4",
+                            "request": "widget/preferred"
+                        }
                     ],
                     "config": [
                         default,

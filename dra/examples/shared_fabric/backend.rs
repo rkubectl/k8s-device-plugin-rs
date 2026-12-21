@@ -59,11 +59,11 @@ impl<'a> Backend<'a> {
         map: corev1::ConfigMap,
     ) -> io::Result<Self> {
         let invalid = || io::Error::other("invalid fabric backend");
-        if map.metadata.name.as_deref() != Some(binding.name)
-            || map.metadata.namespace.as_deref() != Some(SYSTEM)
-            || map.metadata.deletion_timestamp.is_some()
-            || map
-                .metadata
+        let metadata = map.metadata();
+        if metadata.name.as_deref() != Some(binding.name)
+            || metadata.namespace.as_deref() != Some(SYSTEM)
+            || metadata.deletion_timestamp.is_some()
+            || metadata
                 .resource_version
                 .as_deref()
                 .is_none_or(str::is_empty)
@@ -75,7 +75,7 @@ impl<'a> Backend<'a> {
             .as_ref()
             .and_then(|d| d.get(KEY))
             .ok_or_else(invalid)?;
-        let record: Record = json::from_str(raw).map_err(io::Error::other)?;
+        let record = json::from_str::<Record>(raw).map_err(io::Error::other)?;
         if record.version != 1
             || record.driver != DRIVER
             || record.pool != POOL
@@ -85,8 +85,7 @@ impl<'a> Backend<'a> {
             return Err(invalid());
         }
         record.state.validate(NAMESPACE)?;
-        let uid = map
-            .metadata
+        let uid = metadata
             .uid
             .as_deref()
             .filter(|v| !v.is_empty())
@@ -113,7 +112,7 @@ impl<'a> Backend<'a> {
     }
 
     pub(super) fn uid(&self) -> Option<&str> {
-        self.map.metadata.uid.as_deref()
+        self.map.metadata().uid.as_deref()
     }
 
     // Consume the observed snapshot so the same decision cannot be issued
@@ -135,7 +134,7 @@ impl<'a> Backend<'a> {
         .map_err(io::Error::other)?
         .map_err(io::Error::other)?;
         let stored = Self::from_map(self.client, self.binding, stored)?;
-        if stored.map.metadata.uid != self.map.metadata.uid || stored.record != self.record {
+        if stored.uid() != self.uid() || stored.record != self.record {
             return Err(io::Error::other("backend write did not persist"));
         }
         Ok(())

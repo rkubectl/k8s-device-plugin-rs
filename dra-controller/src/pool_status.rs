@@ -257,7 +257,11 @@ mod tests {
             assert!(body["metadata"]["name"].is_null());
             assert_eq!(
                 body["spec"],
-                json::json!({"driver":"dra.example.com", "poolName":"widget-pool", "limit":1})
+                json::json!({
+                    "driver": "dra.example.com",
+                    "poolName": "widget-pool",
+                    "limit": 1
+                })
             );
             respond(&mut handle, 200, &request(Some(status("Complete")))).await;
             let delete = respond(&mut handle, 200, &request(Some(status("Complete")))).await;
@@ -305,9 +309,7 @@ mod tests {
                     respond(&mut handle, code, &body).await;
                 }
             });
-            let result = PoolStatusClient::new(client)
-                .create(resourcev1alpha3::ResourcePoolStatusRequestSpec::default())
-                .await;
+            let result = PoolStatusClient::new(client).create(default()).await;
             assert!(matches!(result, Err(PoolStatusError::Unsupported)));
             responder.await.unwrap();
         }
@@ -324,9 +326,7 @@ mod tests {
             )
             .await;
         });
-        let result = PoolStatusClient::new(client)
-            .create(resourcev1alpha3::ResourcePoolStatusRequestSpec::default())
-            .await;
+        let result = PoolStatusClient::new(client).create(default()).await;
         assert!(
             matches!(result, Err(PoolStatusError::Api(kube::Error::Api(error))) if error.code == 403)
         );

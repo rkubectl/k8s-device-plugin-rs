@@ -7,7 +7,6 @@ use k8s_device_plugin_dra_core::AttributeValue;
 use k8s_device_plugin_dra_core::DeviceTaint;
 use k8s_device_plugin_dra_core::DeviceTaintEffect;
 use k8s_device_plugin_dra_core::Quantity;
-
 use k8s_device_plugin_test::capture::CapturedEvents;
 use k8s_device_plugin_test::kube_mock::MockKubeHandle;
 use k8s_device_plugin_test::kube_mock::device;
@@ -202,7 +201,7 @@ async fn dropped_constraints_block_initial_readiness_until_a_successful_retry() 
         respond(&mut handle, 200, &listed).await;
     }
     // A new resource version allows a fresh attempt.
-    listed.items[0].metadata.resource_version = Some("9".into());
+    listed.items[0].metadata_mut().resource_version = Some("9".into());
     let req = respond(&mut handle, 200, &owner).await;
     assert_eq!(req.method(), http::Method::GET);
     assert!(!ready.load(Ordering::Relaxed));
@@ -256,7 +255,7 @@ async fn dropped_fields_on_replace_require_a_successful_dry_run_before_retry() {
             assert_eq!(body["spec"]["pool"]["generation"], 6);
             assert_eq!(body["spec"]["devices"][0]["bindsToNode"], true);
             if !supported {
-                body["spec"]["devices"] = json::json!([{"name":"widget-0"}]);
+                body["spec"]["devices"] = json::json!([{"name": "widget-0"}]);
             }
             send.send_response(http::Response::new(client::Body::from(
                 json::to_vec(&body).unwrap(),
@@ -1561,7 +1560,7 @@ async fn migrate_padded_chunks_then_reconcile_without_writes() {
 fn rollback_to_padded_names_advances_generation_even_with_unchanged_devices() {
     let compact = owned_slice(POOL_SLICES[0], 5, "pool-0", 1, vec![device("widget-0")]);
     let padded = owned_slice(PADDED_SLICES[0], 0, "pool-0", 1, vec![device("widget-0")]);
-    let existing = [(compact.metadata.name.as_ref().unwrap(), &compact)];
+    let existing = [(compact.metadata().name.as_ref().unwrap(), &compact)];
     let desired = [(PADDED_SLICES[0].to_owned(), padded)];
     assert_eq!(pool_generation(&existing, "pool-0", &desired).unwrap(), 6);
 }
@@ -1651,7 +1650,7 @@ async fn migration_retries_only_the_stale_delete_after_a_conflict() {
         let created = reply_to_write(&mut handle, http::Method::POST).await;
         assert_eq!(created.spec.pool.generation, 5);
         assert_eq!(created.spec.pool.name, "pool/tenant-a");
-        assert!(created.metadata.name.as_deref().unwrap().len() <= 63);
+        assert!(created.metadata().name.as_deref().unwrap().len() <= 63);
 
         let conflict = kube::core::Status::failure("replacement object", "Conflict").with_code(409);
         let delete = respond(&mut handle, 409, &conflict).await;

@@ -1,6 +1,8 @@
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::symlink;
 
+use kube::client;
+
 use super::*;
 
 #[test]
@@ -130,6 +132,7 @@ fn new_runtime(root: &Utf8Path) -> Arc<MetadataRuntime> {
         .unwrap(),
     )
 }
+
 fn claim() -> resourcev1::ResourceClaim {
     let spec = resourcev1::ResourceClaimSpec {
         devices: Some(resourcev1::DeviceClaim {
@@ -183,6 +186,7 @@ fn claim() -> resourcev1::ResourceClaim {
         }),
     }
 }
+
 fn prepared(request: &str, device: &str) -> PreparedDeviceWithMetadata {
     PreparedDeviceWithMetadata::new(PreparedDevice {
         request_names: vec![request.into()],
@@ -192,6 +196,7 @@ fn prepared(request: &str, device: &str) -> PreparedDeviceWithMetadata {
     })
     .with_attribute("model", "widget")
 }
+
 fn plan(runtime: &MetadataRuntime) -> Plan {
     Plan::build(
         runtime,
@@ -200,6 +205,7 @@ fn plan(runtime: &MetadataRuntime) -> Plan {
     )
     .unwrap()
 }
+
 fn data(root: &Utf8Path, request: &str) -> Utf8PathBuf {
     root.join("plugin/dra-device-metadata/claim-uid")
         .join(request)
@@ -297,6 +303,7 @@ fn beta_schema_paths_and_request_cdi_edits_are_isolated() {
     assert_eq!(selected.len(), 2);
     assert!(selected.iter().all(|id| !id.ends_with("_b")));
 }
+
 #[test]
 fn template_subrequest_paths_and_full_json_reference() {
     let tmp = camino_tempfile::tempdir().unwrap();
@@ -336,6 +343,7 @@ fn template_subrequest_paths_and_full_json_reference() {
         )
     );
 }
+
 #[tokio::test]
 async fn wildcard_device_is_scoped_on_replay_of_a_version_one_journal() {
     let tmp = camino_tempfile::tempdir().unwrap();
@@ -378,6 +386,7 @@ async fn wildcard_device_is_scoped_on_replay_of_a_version_one_journal() {
     assert!(!data(tmp.path(), "b").exists());
     assert_eq!(fs::read(journal).unwrap(), legacy_bytes);
 }
+
 #[test]
 fn rejects_foreign_unallocated_conflicting_or_malformed_payloads() {
     let tmp = camino_tempfile::tempdir().unwrap();
@@ -431,6 +440,7 @@ fn rejects_foreign_unallocated_conflicting_or_malformed_payloads() {
     foreign.allocation_results_mut().unwrap()[0].driver = "foreign.example.com".into();
     assert!(Plan::build(&runtime, &foreign, vec![prepared("a", "widget-0")]).is_err());
 }
+
 #[test]
 fn retries_preserve_inode_and_snapshot_and_restart_recovers() {
     let tmp = camino_tempfile::tempdir().unwrap();
@@ -460,6 +470,7 @@ fn retries_preserve_inode_and_snapshot_and_restart_recovers() {
     restarted.cleanup_blocking(&plan.claim).unwrap();
     assert!(!data(tmp.path(), "a").exists());
 }
+
 #[test]
 fn partial_publication_replays_after_failure_without_replacing_data() {
     let tmp = camino_tempfile::tempdir().unwrap();
@@ -477,6 +488,7 @@ fn partial_publication_replays_after_failure_without_replacing_data() {
     assert_eq!(fs::metadata(data(tmp.path(), "a")).unwrap().ino(), before);
     runtime.cleanup_blocking(&plan.claim).unwrap();
 }
+
 #[test]
 fn symlink_descendants_are_refused_and_outside_files_survive() {
     let tmp = camino_tempfile::tempdir().unwrap();
@@ -502,6 +514,7 @@ fn symlink_descendants_are_refused_and_outside_files_survive() {
     runtime.cleanup_blocking(&plan.claim).unwrap();
     assert_eq!(fs::read_to_string(&protected).unwrap(), "keep");
 }
+
 #[test]
 fn stale_uid_cleanup_preserves_replacement_and_foreign_files() {
     let tmp = camino_tempfile::tempdir().unwrap();
@@ -535,6 +548,7 @@ fn stale_uid_cleanup_preserves_replacement_and_foreign_files() {
     stale.name = "wrong-name".into();
     assert!(runtime.cleanup_blocking(&stale).is_err());
 }
+
 #[test]
 fn cleanup_recovers_empty_directory_after_final_journal_removal() {
     let tmp = camino_tempfile::tempdir().unwrap();
@@ -543,6 +557,7 @@ fn cleanup_recovers_empty_directory_after_final_journal_removal() {
     fs::create_dir_all(tmp.path().join("plugin/dra-device-metadata/claim-uid")).unwrap();
     runtime.cleanup_blocking(&plan.claim).unwrap();
 }
+
 #[tokio::test]
 async fn uid_lock_serializes_operations_and_is_shared_through_guard_ownership() {
     let tmp = camino_tempfile::tempdir().unwrap();
@@ -594,6 +609,7 @@ async fn rpc_batches_once_preserves_other_claims_and_retries_failed_cleanup() {
         prepares: AtomicUsize,
         unprepare_fails: AtomicBool,
     }
+
     #[async_trait::async_trait]
     impl ClaimPreparer for Backend {
         async fn prepare(
@@ -606,6 +622,7 @@ async fn rpc_batches_once_preserves_other_claims_and_retries_failed_cleanup() {
                 .map(|c| (c.claim.clone(), Ok(vec![prepared("a", "widget-0").device])))
                 .collect()
         }
+
         async fn unprepare(&self, _: &ClaimRef) -> Result<(), PrepareError> {
             if self.unprepare_fails.load(Ordering::SeqCst) {
                 Err(PrepareError::HookFailed("backend cleanup failed".into()))
@@ -646,7 +663,7 @@ async fn rpc_batches_once_preserves_other_claims_and_retries_failed_cleanup() {
             send.send_response(
                 http::Response::builder()
                     .status(200)
-                    .body(kube::client::Body::from(json::to_vec(&object).unwrap()))
+                    .body(client::Body::from(json::to_vec(&object).unwrap()))
                     .unwrap(),
             );
         }
@@ -730,6 +747,7 @@ async fn metadata_artifacts_do_not_add_health_monitors_or_hardware_preparations(
         prepares: AtomicUsize,
         watches: AtomicUsize,
     }
+
     #[async_trait::async_trait]
     impl ClaimPreparer for Backend {
         async fn prepare(
@@ -742,10 +760,12 @@ async fn metadata_artifacts_do_not_add_health_monitors_or_hardware_preparations(
                 .map(|c| (c.claim.clone(), Ok(vec![prepared("a", "widget-0").device])))
                 .collect()
         }
+
         async fn unprepare(&self, _: &ClaimRef) -> Result<(), PrepareError> {
             Ok(())
         }
     }
+
     #[async_trait::async_trait]
     impl ResourceHealthReporter for Backend {
         async fn watch_resource_health(

@@ -211,7 +211,7 @@ impl DeviceAllocator for DynamicDevicePlugin {
         &self,
         _device_ids: &[DeviceId],
     ) -> Result<ContainerAllocation, AllocationError> {
-        Ok(ContainerAllocation::default())
+        Ok(default())
     }
 }
 
@@ -516,7 +516,7 @@ impl DeviceAllocator for AbortAwarePlugin {
         tokio::time::sleep(Duration::from_millis(200)).await;
         self.completed
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(ContainerAllocation::default())
+        Ok(default())
     }
 }
 
@@ -535,7 +535,7 @@ impl DeviceDiscovery for CountingPlugin {
 impl DeviceAllocator for CountingPlugin {
     async fn allocate(&self, _: &[DeviceId]) -> Result<ContainerAllocation, AllocationError> {
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(ContainerAllocation::default())
+        Ok(default())
     }
 }
 
@@ -951,6 +951,7 @@ impl DeviceDiscovery for CancellationPlugin {
 impl DeviceAllocator for CancellationPlugin {
     async fn allocate(&self, _: &[DeviceId]) -> Result<ContainerAllocation, AllocationError> {
         struct OnDrop(Arc<tokio::sync::Notify>);
+
         impl Drop for OnDrop {
             fn drop(&mut self) {
                 self.0.notify_one();
@@ -961,6 +962,7 @@ impl DeviceAllocator for CancellationPlugin {
         std::future::pending().await
     }
 }
+
 impl K8sDevicePlugin for CancellationPlugin {}
 
 #[tokio::test]

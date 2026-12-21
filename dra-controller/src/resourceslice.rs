@@ -7,7 +7,6 @@ use parking_lot::Mutex;
 use tokio::sync::mpsc;
 
 use super::*;
-
 use counters::MAX_COUNTER_SETS_PER_SLICE;
 use counters::consumptions_to_wire;
 use counters::counter_sets_to_wire;
@@ -442,7 +441,7 @@ impl ResourceSlicePublisher {
         let listed = resource_slices.list(&lp).await?;
         let mut existing = BTreeMap::new();
         for slice in listed.items {
-            let Some(name) = slice.metadata.name.clone() else {
+            let Some(name) = slice.metadata().name.clone() else {
                 continue;
             };
             // A proxy can ignore field selectors. Foreign objects can block
@@ -601,7 +600,7 @@ impl ResourceSlicePublisher {
             let slice = resourcev1::ResourceSlice {
                 metadata: metav1::ObjectMeta {
                     name: Some(name.clone()),
-                    ..template.metadata.clone()
+                    ..template.metadata().clone()
                 },
                 spec: resourcev1::ResourceSliceSpec {
                     driver: self.driver_name.to_string(),

@@ -13,8 +13,8 @@ pub struct MockDraPluginClient {
 impl MockDraPluginClient {
     /// Connect to a `DRAPlugin` Unix socket at `path`, mirroring the kubelet side.
     pub async fn connect(path: impl AsRef<Utf8Path>) -> tonic::Result<Self> {
-        let socket_path = Utf8PathBuf::from(path.as_ref());
-        let connector_path = socket_path.clone();
+        let socket_path = path.as_ref();
+        let connector_path = socket_path.to_path_buf();
 
         let endpoint = transport::Endpoint::try_from("http://[::]:50051").map_err(|err| {
             tonic::Status::internal(format!("failed to build DRA plugin endpoint: {err}"))
@@ -28,8 +28,7 @@ impl MockDraPluginClient {
             .await
             .map_err(|err| {
                 tonic::Status::unavailable(format!(
-                    "failed to connect to DRA plugin socket {}: {err}",
-                    socket_path
+                    "failed to connect to DRA plugin socket {socket_path}: {err}"
                 ))
             })?;
 
@@ -46,7 +45,7 @@ impl MockDraPluginClient {
         self.inner
             .node_prepare_resources(tonic::Request::new(request))
             .await
-            .map(|r| r.into_inner())
+            .map(tonic::Response::into_inner)
     }
 
     pub async fn unprepare_resources(
@@ -57,7 +56,7 @@ impl MockDraPluginClient {
         self.inner
             .node_unprepare_resources(tonic::Request::new(request))
             .await
-            .map(|r| r.into_inner())
+            .map(tonic::Response::into_inner)
     }
 }
 

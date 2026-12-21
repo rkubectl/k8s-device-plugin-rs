@@ -10,8 +10,8 @@ pub struct MockDevicePluginClient {
 impl MockDevicePluginClient {
     /// Connect to a device plugin Unix socket at `path`, mirroring the kubelet side.
     pub async fn connect(path: impl AsRef<Utf8Path>) -> tonic::Result<Self> {
-        let socket_path = Utf8PathBuf::from(path.as_ref());
-        let connector_path = socket_path.clone();
+        let socket_path = path.as_ref();
+        let connector_path = socket_path.to_path_buf();
 
         let endpoint = transport::Endpoint::try_from("http://[::]:50051").map_err(|err| {
             tonic::Status::internal(format!("failed to build device plugin endpoint: {err}"))
@@ -25,8 +25,7 @@ impl MockDevicePluginClient {
             .await
             .map_err(|err| {
                 tonic::Status::unavailable(format!(
-                    "failed to connect to device plugin socket {}: {err}",
-                    socket_path
+                    "failed to connect to device plugin socket {socket_path}: {err}"
                 ))
             })?;
 
@@ -54,13 +53,13 @@ impl MockDevicePluginClient {
     ) -> tonic::Result<v1beta1::AllocateResponse> {
         let request = v1beta1::AllocateRequest {
             container_requests: vec![v1beta1::ContainerAllocateRequest {
-                devices_ids: device_ids.iter().map(|s| s.to_string()).collect(),
+                devices_ids: device_ids.iter().copied().map(String::from).collect(),
             }],
         };
         self.inner
             .allocate(tonic::Request::new(request))
             .await
-            .map(|r| r.into_inner())
+            .map(tonic::Response::into_inner)
     }
 
     /// Call GetDevicePluginOptions.
@@ -70,6 +69,6 @@ impl MockDevicePluginClient {
         self.inner
             .get_device_plugin_options(tonic::Request::new(v1beta1::Empty {}))
             .await
-            .map(|r| r.into_inner())
+            .map(tonic::Response::into_inner)
     }
 }

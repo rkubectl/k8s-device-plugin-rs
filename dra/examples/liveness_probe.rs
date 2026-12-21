@@ -11,7 +11,9 @@ const DEFAULT_DRIVER_NAME: &str = "dra.example.com";
 #[tokio::main]
 async fn main() -> io::Result<()> {
     let driver_name = env::var("DRIVER_NAME").unwrap_or_else(|_| DEFAULT_DRIVER_NAME.to_string());
-    let driver_name: DriverName = driver_name.parse().map_err(io::Error::other)?;
+    let driver_name = driver_name
+        .parse::<DriverName>()
+        .map_err(io::Error::other)?;
     let probe = DraPluginLivenessProbe::new(&driver_name);
     match env::args().nth(1).as_deref() {
         None => probe.check().await,

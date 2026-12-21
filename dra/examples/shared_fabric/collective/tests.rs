@@ -42,7 +42,11 @@ async fn shared() -> resourcev1::ResourceClaim {
 
 fn message(uid: &str, node: &str) -> json::Value {
     json::json!({
-        "version": 1, "podUid": uid, "node": node, "claimUid": "claim", "epoch": "backend:1"
+        "version": 1,
+        "podUid": uid,
+        "node": node,
+        "claimUid": "claim",
+        "epoch": "backend:1"
     })
 }
 
@@ -78,7 +82,6 @@ fn pod(name: &str, uid: &str, node: &str) -> corev1::Pod {
             }]),
             ..default()
         }),
-        ..default()
     }
 }
 
@@ -141,10 +144,21 @@ async fn arrive(
 async fn arrival_verifies_the_local_mount_and_reservation() {
     let mut claim = shared().await;
     let mut doc = json::json!({
-        "apiVersion":"metadata.resource.k8s.io/v1beta1",
-        "kind":"DeviceMetadata",
-        "metadata":{"namespace":"fabric-example","name":"shared","uid":"claim"},
-        "requests":[{"name":"fabric","devices":[{"driver":"fabric.example.com","pool":"island-a","name":"slot-0"}]}]
+        "apiVersion": "metadata.resource.k8s.io/v1beta1",
+        "kind": "DeviceMetadata",
+        "metadata": {
+            "namespace": "fabric-example",
+            "name": "shared",
+            "uid": "claim"
+        },
+        "requests": [{
+            "name": "fabric",
+            "devices": [{
+                "driver": "fabric.example.com",
+                "pool": "island-a",
+                "name": "slot-0"
+            }]
+        }]
     });
     let op = NodeOperations::Required;
     arrive(op, &claim, Some(&doc), true).await;
@@ -191,10 +205,10 @@ fn only_current_successful_arrivals_count() {
     let check = |p: &corev1::Pod| Arrival::from_pod(p, "member-b");
     assert!(check(&b).unwrap().is_some());
     let mut changed = b.clone();
-    changed.metadata.uid = Some("replacement".into());
+    changed.metadata_mut().uid = Some("replacement".into());
     assert!(check(&changed).is_err());
     let mut deleting = b.clone();
-    deleting.metadata.deletion_timestamp = Some(metav1::Time::now());
+    deleting.metadata_mut().deletion_timestamp = Some(metav1::Time::now());
     assert!(check(&deleting).unwrap().is_none());
     let mut failed = b.clone();
     failed.status.as_mut().unwrap().phase = Some("Failed".into());
@@ -347,7 +361,7 @@ async fn ambiguous_or_stale_pair_cannot_release_the_waiter() {
         assert!(observed.unwrap().is_none());
     }
     let mut recreated = claim.clone();
-    recreated.metadata.uid = Some("new".into());
+    recreated.metadata_mut().uid = Some("new".into());
     let mut mismatched = claim.clone();
     mismatched.allocation_results_mut().unwrap()[0].device = "other".into();
     for invalid in [recreated, mismatched] {

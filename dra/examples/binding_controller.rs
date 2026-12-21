@@ -194,7 +194,7 @@ mod tests {
 
     fn allocated_claim() -> resourcev1::ResourceClaim {
         let spec = resourcev1::ResourceClaimSpec {
-            devices: Some(resourcev1::DeviceClaim::default()),
+            devices: Some(default()),
         };
         k8s_openapi::k8s_if_ge_1_37! {
             let spec = Some(spec);
