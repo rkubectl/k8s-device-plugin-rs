@@ -46,6 +46,7 @@ struct Record {
 
 pub(super) struct Backend<'a> {
     binding: Binding,
+    slot: &'a FabricSlot,
     client: &'a kube::Client,
     map: corev1::ConfigMap,
     record: Record,
@@ -56,6 +57,7 @@ impl<'a> Backend<'a> {
     pub(super) fn from_map(
         client: &'a kube::Client,
         binding: Binding,
+        slot: &'a FabricSlot,
         map: corev1::ConfigMap,
     ) -> io::Result<Self> {
         let invalid = || io::Error::other("invalid fabric backend");
@@ -84,7 +86,7 @@ impl<'a> Backend<'a> {
         {
             return Err(invalid());
         }
-        record.state.validate(NAMESPACE)?;
+        slot.validate_state(&record.state)?;
         let uid = metadata
             .uid
             .as_deref()
@@ -93,6 +95,7 @@ impl<'a> Backend<'a> {
         let epoch = format!("{uid}:{}", record.counter);
         Ok(Self {
             binding,
+            slot,
             client,
             map,
             record,
@@ -100,7 +103,11 @@ impl<'a> Backend<'a> {
         })
     }
 
-    pub(super) async fn read(client: &'a kube::Client, binding: Binding) -> io::Result<Self> {
+    pub(super) async fn read(
+        client: &'a kube::Client,
+        binding: Binding,
+        slot: &'a FabricSlot,
+    ) -> io::Result<Self> {
         let map = tokio::time::timeout(
             BACKEND_TIMEOUT,
             client.config_maps(SYSTEM).get(binding.name),
@@ -108,7 +115,7 @@ impl<'a> Backend<'a> {
         .await
         .map_err(io::Error::other)?
         .map_err(io::Error::other)?;
-        Self::from_map(client, binding, map)
+        Self::from_map(client, binding, slot, map)
     }
 
     pub(super) fn uid(&self) -> Option<&str> {
@@ -118,6 +125,7 @@ impl<'a> Backend<'a> {
     // Consume the observed snapshot so the same decision cannot be issued
     // against a later revision. The owner and counter are part of that snapshot.
     async fn commit(mut self, state: State) -> io::Result<()> {
+        self.slot.validate_state(&state)?;
         self.record.state = state;
         let data = json::to_string(&self.record).map_err(io::Error::other)?;
         self.map
@@ -133,7 +141,7 @@ impl<'a> Backend<'a> {
         .await
         .map_err(io::Error::other)?
         .map_err(io::Error::other)?;
-        let stored = Self::from_map(self.client, self.binding, stored)?;
+        let stored = Self::from_map(self.client, self.binding, self.slot, stored)?;
         if stored.uid() != self.uid() || stored.record != self.record {
             return Err(io::Error::other("backend write did not persist"));
         }

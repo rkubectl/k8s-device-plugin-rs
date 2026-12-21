@@ -7,7 +7,8 @@ must wait until Kubernetes releases that slot.
 
 For concurrent workloads, use the [two-slot pool](multi/README.md).
 Each workload requests one fabric and Kubernetes picks an available device.
-Both deployment modes support this opt-in configuration.
+Both deployment modes also support [sharing the pool across two namespaces](multi/namespaces/README.md)
+with one cluster-wide claim list and namespaced status permissions.
 
 Both modes use the [same fenced lifecycle](../../../dra-fabric/README.md).
 The default `controller` and `node` roles expose a read-only identity file.

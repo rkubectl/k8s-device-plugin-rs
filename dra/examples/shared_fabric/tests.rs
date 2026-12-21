@@ -31,7 +31,7 @@ fn required() -> FabricSlot {
 }
 
 async fn reconcile(client: &kube::Client, slot: &FabricSlot) -> io::Result<()> {
-    slot.reconcile(client, Backend::read(client, SINGLE).await?)
+    slot.reconcile(client, Backend::read(client, SINGLE, slot).await?)
         .await
 }
 
@@ -386,11 +386,12 @@ async fn rejects_corrupt_or_exhausted_state_and_ambiguous_holders() {
     fixture.claim.metadata_mut().deletion_timestamp = Some(metav1::Time::now());
     fixture.observe().await.unwrap();
     let (client, _) = mock_kube_client();
-    assert!(Backend::from_map(&client, SINGLE, active("old", 0)).is_err());
-    assert!(Backend::from_map(&client, SINGLE, active("", 1)).is_err());
-    assert!(Backend::from_map(&client, SINGLE, slot(1, &json::json!("unknown"))).is_err());
+    let policy = required();
+    assert!(Backend::from_map(&client, SINGLE, &policy, active("old", 0)).is_err());
+    assert!(Backend::from_map(&client, SINGLE, &policy, active("", 1)).is_err());
+    assert!(Backend::from_map(&client, SINGLE, &policy, slot(1, &json::json!("unknown"))).is_err());
     fixture.map.data = None;
-    assert!(Backend::from_map(&client, SINGLE, fixture.map).is_err());
+    assert!(Backend::from_map(&client, SINGLE, &policy, fixture.map).is_err());
 }
 
 #[tokio::test]
@@ -408,7 +409,7 @@ async fn stale_empty_observation_and_withdrawal_use_original_backend_revision() 
         };
         let run = async {
             if retire {
-                withdraw(client, false).await
+                withdraw(client, Deployment::Single).await
             } else {
                 reconcile(&client, &required()).await
             }
@@ -418,16 +419,19 @@ async fn stale_empty_observation_and_withdrawal_use_original_backend_revision() 
 }
 
 fn worker(root: &Utf8Path) -> (DraPluginService, kube_mock::MockKubeHandle) {
-    worker_for(root, false)
+    worker_for(root, Deployment::Single)
 }
 
-fn worker_for(root: &Utf8Path, multi: bool) -> (DraPluginService, kube_mock::MockKubeHandle) {
+fn worker_for(
+    root: &Utf8Path,
+    deployment: Deployment,
+) -> (DraPluginService, kube_mock::MockKubeHandle) {
     let (client, handle) = mock_kube_client();
     let options = DeviceMetadataOptions::v1beta1()
         .with_plugin_directories(root, root)
         .with_cdi_directory(root.join("cdi"));
     (
-        node::service(client, DRIVER.parse().unwrap(), options, multi).unwrap(),
+        node::service(client, DRIVER.parse().unwrap(), options, deployment).unwrap(),
         handle,
     )
 }
@@ -596,7 +600,7 @@ async fn refuses_conflicting_owners_and_withdrawal_before_drain() {
                 .contains("conflicting")
         );
         assert!(
-            withdraw(client, false)
+            withdraw(client, Deployment::Single)
                 .await
                 .unwrap_err()
                 .to_string()
@@ -635,8 +639,9 @@ async fn missing_or_replaced_config_map_is_never_adopted_by_a_write() {
         assert_eq!(body(put).await["metadata"]["uid"], "backend");
     };
     let run = async {
-        assert!(Backend::read(&client, SINGLE).await.is_err());
-        let original = Backend::from_map(&client, SINGLE, active("old", 4)).unwrap();
+        let policy = required();
+        assert!(Backend::read(&client, SINGLE, &policy).await.is_err());
+        let original = Backend::from_map(&client, SINGLE, &policy, active("old", 4)).unwrap();
         assert!(original.release().await.is_err());
     };
     tokio::join!(script, run);
@@ -644,14 +649,15 @@ async fn missing_or_replaced_config_map_is_never_adopted_by_a_write() {
 
 #[tokio::test]
 async fn delayed_activation_and_release_cannot_overwrite_new_epoch() {
+    let policy = required();
     for uid in ["old", "new"] {
         let mut fixture = Fixture::new(allocation("old"));
         fixture.step(http::Method::PUT, 200).await;
         let (client, mut handle) = mock_kube_client();
-        let pending = Backend::from_map(&client, SINGLE, fixture.map.clone()).unwrap();
+        let pending = Backend::from_map(&client, SINGLE, &policy, fixture.map.clone()).unwrap();
         fixture.step(http::Method::PATCH, 200).await;
         fixture.step(http::Method::PUT, 200).await;
-        let first = Backend::from_map(&client, SINGLE, fixture.map.clone()).unwrap();
+        let first = Backend::from_map(&client, SINGLE, &policy, fixture.map.clone()).unwrap();
         fixture.claim = allocation(uid);
         fixture.step(http::Method::PUT, 200).await;
         fixture.acquire(200).await;
@@ -741,7 +747,8 @@ k8s_openapi::k8s_if_ge_1_37! {
         fixture.acquire(200).await;
         fixture.observe().await.unwrap();
         let (client, _) = mock_kube_client();
-        let first = Backend::from_map(&client, SINGLE, fixture.map.clone()).unwrap();
+        let policy = fixture.slot.clone();
+        let first = Backend::from_map(&client, SINGLE, &policy, fixture.map.clone()).unwrap();
         assert!(fixture.slot.ready(&fixture.claim, &first).unwrap());
         fixture.claim.status.as_mut().unwrap().devices = None;
         fixture.step(http::Method::PUT, 200).await;
@@ -781,7 +788,10 @@ async fn controller_only_never_starts_reconciliation_without_server_support() {
         assert!(handle.next_request().await.is_none());
     };
     let (_, result) = tokio::time::timeout(Duration::from_secs(3), async {
-        tokio::join!(script, controller(client, NodeOperations::SkipAll, false))
+        tokio::join!(
+            script,
+            controller(client, NodeOperations::SkipAll, Deployment::Single)
+        )
     })
     .await
     .unwrap();

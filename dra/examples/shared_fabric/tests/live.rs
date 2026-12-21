@@ -30,6 +30,7 @@ struct Cluster {
     context: String,
     client: kube::Client,
     mode: String,
+    deployment: Deployment,
     layout: Layout,
     workers: BTreeSet<String>,
 }
@@ -55,6 +56,22 @@ impl Cluster {
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
 
+    fn namespace(&self, workload: &str) -> &'static str {
+        if self.deployment == Deployment::MultiNamespace && workload != A {
+            OTHER_NAMESPACE
+        } else {
+            NAMESPACE
+        }
+    }
+
+    fn claim_name<'a>(&self, workload: &'a str) -> &'a str {
+        if self.deployment == Deployment::MultiNamespace && workload == B {
+            A
+        } else {
+            workload
+        }
+    }
+
     async fn submit(&self, suffix: &str) {
         let dir = Utf8TempDir::new().unwrap();
         let file = dir.path().join("workload.yaml");
@@ -63,6 +80,7 @@ impl Cluster {
             "/examples/shared_fabric/multi/workload.sh"
         ))
         .args([&self.mode, suffix])
+        .args((self.deployment == Deployment::MultiNamespace).then_some("--multi-namespace"))
         .kill_on_drop(true)
         .output()
         .await
@@ -167,8 +185,8 @@ impl Cluster {
 
     async fn claim(&self, name: &str) -> resourcev1::ResourceClaim {
         self.client
-            .resource_claims(NAMESPACE)
-            .get(name)
+            .resource_claims(self.namespace(name))
+            .get(self.claim_name(name))
             .await
             .unwrap()
     }
@@ -185,7 +203,7 @@ impl Cluster {
             .await
             .unwrap();
         let backend_revision = map.resource_version().unwrap();
-        let backend = Backend::from_map(&self.client, binding, map).unwrap();
+        let backend = Backend::from_map(&self.client, binding, slot, map).unwrap();
         assert!(slot.ready(&claim, &backend).unwrap());
         let [status] = claim.device_statuses().unwrap() else {
             panic!("expected one status")
@@ -205,10 +223,12 @@ impl Cluster {
             ready_since: ready.last_transition_time.clone(),
         };
         let mut pods = BTreeMap::new();
+        let namespace = self.namespace(name);
+        let claim_name = self.claim_name(name);
         let path = format!(
-            "/var/run/kubernetes.io/dra-device-attributes/resourceclaims/{name}/fabric/{DRIVER}-metadata.json"
+            "/var/run/kubernetes.io/dra-device-attributes/resourceclaims/{claim_name}/fabric/{DRIVER}-metadata.json"
         );
-        for pod in self.pods(NAMESPACE, name).await {
+        for pod in self.pods(namespace, name).await {
             assert!(pod.metadata().deletion_timestamp.is_none());
             let status = &pod
                 .status
@@ -224,11 +244,11 @@ impl Cluster {
             let pod_name = pod.name_any();
             if self.mode == "required" {
                 let contents = self
-                    .kubectl(&["-n", NAMESPACE, "exec", &pod_name, "--", "cat", &path])
+                    .kubectl(&["-n", namespace, "exec", &pod_name, "--", "cat", &path])
                     .await;
                 let meta = json::from_str::<json::Value>(&contents).unwrap();
                 assert_eq!(meta["metadata"]["uid"], acquisition.uid);
-                assert_eq!(meta["metadata"]["name"], name);
+                assert_eq!(meta["metadata"]["name"], claim_name);
                 let [request] = meta["requests"].as_array().unwrap().as_slice() else {
                     panic!("expected one request")
                 };
@@ -241,7 +261,7 @@ impl Cluster {
                 assert_eq!(mounted["name"], *device);
             } else {
                 self.kubectl(&[
-                    "-n", NAMESPACE, "exec", &pod_name, "--", "test", "!", "-e", &path,
+                    "-n", namespace, "exec", &pod_name, "--", "test", "!", "-e", &path,
                 ])
                 .await;
             }
@@ -261,7 +281,7 @@ impl Cluster {
         assert!(
             claim.allocation().is_none() && claim.device_statuses().unwrap_or_default().is_empty()
         );
-        let pods = self.pods(NAMESPACE, C).await;
+        let pods = self.pods(self.namespace(C), C).await;
         assert_eq!(pods.len(), 2);
         for pod in pods {
             assert!(pod.spec.unwrap().node_name.is_none());
@@ -281,7 +301,7 @@ impl Cluster {
         claim.uid().unwrap()
     }
 
-    async fn install() -> Self {
+    async fn install(deployment: Deployment) -> Self {
         let context = env::var("FABRIC_TEST_CONTEXT").unwrap();
         let mode = env::var("FABRIC_MODE").unwrap();
         let operations = match mode.as_str() {
@@ -313,16 +333,21 @@ impl Cluster {
             context,
             mode,
             workers,
-            layout: Layout::new(true, operations).unwrap(),
+            deployment,
+            layout: Layout::new(deployment, operations).unwrap(),
         };
         assert!(cluster.slices().await.is_empty());
-        for resource in [
+        let mut resources = vec![
             "namespace/fabric-example",
             "namespace/fabric-system",
             "deviceclass/fabric.example.com",
             "clusterrole/fabric-example-publisher",
             "clusterrolebinding/fabric-example-publisher",
-        ] {
+        ];
+        if deployment == Deployment::MultiNamespace {
+            resources.push("namespace/fabric-second");
+        }
+        for resource in resources {
             assert!(
                 cluster
                     .kubectl(&["get", resource, "--ignore-not-found", "-o", "name"])
@@ -340,7 +365,12 @@ impl Cluster {
             .kubectl(&["create", "namespace", SYSTEM, "--save-config"])
             .await;
         cluster.kubectl(&["create", "-f", "backend.yaml"]).await;
-        cluster.kubectl(&["apply", "-k", &cluster.mode]).await;
+        let overlay = if deployment == Deployment::MultiNamespace {
+            format!("namespaces/{}", cluster.mode)
+        } else {
+            cluster.mode.clone()
+        };
+        cluster.kubectl(&["apply", "-k", &overlay]).await;
         if operations == NodeOperations::Required {
             cluster.rollout(SYSTEM, "daemonset/node").await;
         } else {
@@ -385,18 +415,18 @@ impl Cluster {
     }
 
     async fn retire(&self, inventory: &(String, i64)) {
-        self.kubectl(&[
-            "-n",
-            NAMESPACE,
-            "delete",
-            "deployment",
-            A,
-            B,
-            C,
-            "--cascade=foreground",
-            "--timeout=120s",
-        ])
-        .await;
+        for name in [A, B, C] {
+            self.kubectl(&[
+                "-n",
+                self.namespace(name),
+                "delete",
+                "deployment",
+                name,
+                "--cascade=foreground",
+                "--timeout=120s",
+            ])
+            .await;
+        }
         self.kubectl(&[
             "-n",
             SYSTEM,
@@ -407,21 +437,25 @@ impl Cluster {
         ])
         .await;
         assert!(self.pods(SYSTEM, "fabric-controller").await.is_empty());
-        let error = withdraw(self.client.clone(), true).await.unwrap_err();
+        let error = withdraw(self.client.clone(), self.deployment)
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("remove all fixture claims"));
         assert_eq!(&self.inventory().await, inventory);
-        self.kubectl(&[
-            "-n",
-            NAMESPACE,
-            "delete",
-            "resourceclaim",
-            A,
-            B,
-            C,
-            "--timeout=120s",
-        ])
-        .await;
-        withdraw(self.client.clone(), true).await.unwrap();
+        for name in [A, B, C] {
+            self.kubectl(&[
+                "-n",
+                self.namespace(name),
+                "delete",
+                "resourceclaim",
+                self.claim_name(name),
+                "--timeout=120s",
+            ])
+            .await;
+        }
+        withdraw(self.client.clone(), self.deployment)
+            .await
+            .unwrap();
         assert!(self.slices().await.is_empty());
         for record in self.layout.verified(&self.client).await.unwrap().values() {
             assert_eq!(record.state(), &State::Idle);
@@ -434,7 +468,7 @@ impl Cluster {
         self.submit("a").await;
         self.submit("b").await;
         self.rollout(NAMESPACE, "deployment/fabric-a").await;
-        self.rollout(NAMESPACE, "deployment/fabric-b").await;
+        self.rollout(self.namespace(B), "deployment/fabric-b").await;
         let inventory = self.inventory().await;
         let a = self.active(A, 2).await;
         let b = self.active(B, 2).await;
@@ -444,7 +478,7 @@ impl Cluster {
         self.submit("c").await;
         self.kubectl(&[
             "-n",
-            NAMESPACE,
+            self.namespace(C),
             "wait",
             "pods",
             "-l",
@@ -477,7 +511,7 @@ impl Cluster {
         assert_eq!(self.active(B, 2).await, b);
         eprintln!("Scaling A to zero");
         self.scale_a(0).await;
-        self.rollout(NAMESPACE, "deployment/fabric-c").await;
+        self.rollout(self.namespace(C), "deployment/fabric-c").await;
         let released = self.claim(A).await;
         assert_eq!(released.uid().unwrap(), a.acquisition.uid);
         assert!(
@@ -494,6 +528,7 @@ impl Cluster {
         self.retire(&inventory).await;
         let report = json::json!({
             "mode": self.mode,
+            "namespaces": [self.namespace(A), self.namespace(B), self.namespace(C)],
             "slice": inventory.0,
             "generation": inventory.1,
             "controllers": [controller, restarted],
@@ -507,12 +542,22 @@ impl Cluster {
     }
 }
 
-#[tokio::test]
-#[ignore = "creates and retires a pool on an explicitly selected disposable two-worker cluster"]
-async fn multi_instance() {
+async fn run(deployment: Deployment) {
     tokio::time::timeout(Duration::from_secs(600), async {
-        Cluster::install().await.exercise().await;
+        Cluster::install(deployment).await.exercise().await;
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "creates and retires a pool on an explicitly selected disposable two-worker cluster"]
+async fn multi_instance() {
+    run(Deployment::Multi).await;
+}
+
+#[tokio::test]
+#[ignore = "creates and retires a pool across two namespaces on a disposable two-worker cluster"]
+async fn multi_namespace() {
+    run(Deployment::MultiNamespace).await;
 }

@@ -1,0 +1,28 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fabric-second
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: provision
+  namespace: fabric-second
+rules:
+  - apiGroups: [resource.k8s.io]
+    resources: [resourceclaims/status]
+    verbs: [patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: provision
+  namespace: fabric-second
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: provision
+subjects:
+  - kind: ServiceAccount
+    name: controller
+    namespace: fabric-system

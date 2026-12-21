@@ -136,7 +136,9 @@ let _ = FabricSlot::new("fabric.example.com".parse().unwrap(), "pool".parse().un
     "device".parse().unwrap(), "default", "fabric", NodeOperations::Required).unwrap();
 let pool = FabricPool::new("fabric.example.com".parse().unwrap(), "pool".parse().unwrap(),
     ["a".parse().unwrap(), "b".parse().unwrap()], "default", "fabric", NodeOperations::Required).unwrap();
-let _: &FabricSlot = pool.slot("a").unwrap();'
+let pool = pool.with_namespace("fabric-second").unwrap();
+let slot: &FabricSlot = pool.slot("a").unwrap();
+assert!(slot.permits("fabric-second"));'
                 ;;
             controller)
                 dependency="k8s-device-plugin-dra-controller = { path = $controller_path }"

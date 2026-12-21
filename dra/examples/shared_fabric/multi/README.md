@@ -1,5 +1,8 @@
 # Two independent fabrics on the same workers
 
+This walkthrough uses one workload namespace. For a pool shared between
+two namespaces, use the [separate overlays and test](namespaces/README.md).
+
 Use one named ResourceClaim per workload. Each requests one device from
 `fabric.example.com`. Kubernetes selects a slot and its Pods share that
 allocation. The [workload renderer](workload.sh) reuses the single-slot

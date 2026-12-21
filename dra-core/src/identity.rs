@@ -150,6 +150,12 @@ identity!(
     |s: &str| dns_subdomain(s, 63)
 );
 identity!(
+    NamespaceName,
+    NamespaceNameError,
+    "namespace DNS label of at most 63 bytes",
+    dns_label
+);
+identity!(
     NodeName,
     NodeNameError,
     "DNS subdomain of at most 253 bytes",
@@ -198,6 +204,7 @@ mod tests {
     #[test]
     fn dns_label_identity_boundaries() {
         for valid in ["a", "0", "a-0", &"a".repeat(63)] {
+            assert!(valid.parse::<NamespaceName>().is_ok());
             assert!(valid.parse::<DeviceName>().is_ok());
             assert!(valid.parse::<CounterName>().is_ok());
             assert!(valid.parse::<CounterSetName>().is_ok());
@@ -214,6 +221,7 @@ mod tests {
             &"a".repeat(64),
         ] {
             assert!(invalid.parse::<DeviceName>().is_err());
+            assert!(invalid.parse::<NamespaceName>().is_err());
             assert!(invalid.parse::<CounterName>().is_err());
             assert!(invalid.parse::<CounterSetName>().is_err());
         }

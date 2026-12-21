@@ -1,4 +1,4 @@
-//! Simulated fabrics for an isolated validation namespace.
+//! Simulated fabrics for dedicated validation namespaces.
 //! See README.md for controller, node and workload setup.
 
 use std::collections::BTreeMap;
@@ -32,6 +32,7 @@ mod node;
 
 const DRIVER: &str = "fabric.example.com";
 const NAMESPACE: &str = "fabric-example";
+const OTHER_NAMESPACE: &str = "fabric-second";
 const POOL: &str = "island-a";
 const SLOT: &str = "slot-0";
 const WRITER: &str = "fabric-example";
@@ -52,6 +53,13 @@ fn fabric(operations: NodeOperations) -> io::Result<FabricSlot> {
     )
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Deployment {
+    Single,
+    Multi,
+    MultiNamespace,
+}
+
 struct Layout {
     pool: FabricPool,
     bindings: BTreeMap<DeviceName, Binding>,
@@ -59,11 +67,15 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(multi: bool, operations: NodeOperations) -> io::Result<Self> {
-        if multi {
-            Self::configured(&PAIR, MULTI_WRITER, operations)
-        } else {
-            Self::configured(&[SINGLE], WRITER, operations)
+    fn new(deployment: Deployment, operations: NodeOperations) -> io::Result<Self> {
+        match deployment {
+            Deployment::Single => Self::configured(&[SINGLE], WRITER, operations),
+            Deployment::Multi => Self::configured(&PAIR, MULTI_WRITER, operations),
+            Deployment::MultiNamespace => {
+                let mut layout = Self::configured(&PAIR, MULTI_WRITER, operations)?;
+                layout.pool = layout.pool.with_namespace(OTHER_NAMESPACE)?;
+                Ok(layout)
+            }
         }
     }
 
@@ -99,18 +111,22 @@ impl Layout {
     }
 
     async fn observe<'a>(
-        &self,
+        &'a self,
         client: &'a kube::Client,
     ) -> BTreeMap<DeviceName, io::Result<Backend<'a>>> {
         let mut records = BTreeMap::new();
         for (device, &binding) in &self.bindings {
-            records.insert(device.clone(), Backend::read(client, binding).await);
+            let observed = match self.pool.slot(device) {
+                Some(slot) => Backend::read(client, binding, slot).await,
+                None => Err(io::Error::other("unknown fabric binding")),
+            };
+            records.insert(device.clone(), observed);
         }
         records
     }
 
     async fn verified<'a>(
-        &self,
+        &'a self,
         client: &'a kube::Client,
     ) -> io::Result<BTreeMap<DeviceName, Backend<'a>>> {
         self.observe(client)
@@ -140,8 +156,8 @@ fn island() -> ClusterAccess {
     })
 }
 
-async fn withdraw(client: kube::Client, multi: bool) -> io::Result<()> {
-    let layout = Layout::new(multi, NodeOperations::Required)?;
+async fn withdraw(client: kube::Client, deployment: Deployment) -> io::Result<()> {
+    let layout = Layout::new(deployment, NodeOperations::Required)?;
     let records = layout.verified(&client).await?;
     layout.pool.ensure_drained(&client).await?;
     let mut original = BTreeMap::new();
@@ -165,9 +181,9 @@ async fn withdraw(client: kube::Client, multi: bool) -> io::Result<()> {
 async fn controller(
     client: kube::Client,
     operations: NodeOperations,
-    multi: bool,
+    deployment: Deployment,
 ) -> io::Result<()> {
-    let layout = Layout::new(multi, operations)?;
+    let layout = Layout::new(deployment, operations)?;
     layout.verified(&client).await?;
     let publication = layout
         .pool
@@ -203,19 +219,20 @@ async fn main() -> io::Result<()> {
         };
         return collective::run(command, operations).await;
     }
-    let multi = match args.next().as_deref() {
-        None => false,
-        Some("--multi") if args.next().is_none() => true,
-        _ => return Err(io::Error::other("expected an optional --multi flag")),
+    let deployment = match (args.next().as_deref(), args.next()) {
+        (None, None) => Deployment::Single,
+        (Some("--multi"), None) => Deployment::Multi,
+        (Some("--multi-namespace"), None) => Deployment::MultiNamespace,
+        _ => return Err(io::Error::other("expected --multi or --multi-namespace")),
     };
     let client = kube::Client::try_default()
         .await
         .map_err(io::Error::other)?;
     match role.as_deref() {
-        Some("controller") => controller(client, NodeOperations::Required, multi).await,
-        Some("controller-only") => controller(client, NodeOperations::SkipAll, multi).await,
-        Some("node") => node::run(client, multi).await,
-        Some("withdraw") => withdraw(client, multi).await,
+        Some("controller") => controller(client, NodeOperations::Required, deployment).await,
+        Some("controller-only") => controller(client, NodeOperations::SkipAll, deployment).await,
+        Some("node") => node::run(client, deployment).await,
+        Some("withdraw") => withdraw(client, deployment).await,
         _ => Err(io::Error::other(
             "expected controller, controller-only, node, arrive, wait or withdraw",
         )),

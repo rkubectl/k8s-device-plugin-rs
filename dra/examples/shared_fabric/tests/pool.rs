@@ -1,6 +1,30 @@
 use super::*;
 
+mod namespaces;
+
 const SECOND: &str = "slot-1";
+
+#[tokio::test]
+async fn matching_uid_and_name_do_not_authorize_another_namespace() {
+    let (client, _) = mock_kube_client();
+    let mut claim = marked(0, "a", true).await;
+    let slot = required().with_namespace("second").unwrap();
+    let backend = Backend::from_map(&client, PAIR[0], &slot, owned(0, "a", false)).unwrap();
+    assert!(slot.ready(&claim, &backend).unwrap());
+    claim.metadata_mut().namespace = Some("second".into());
+    assert!(slot.allocated(&claim));
+    assert!(!slot.ready(&claim, &backend).unwrap());
+    assert!(!required().allocated(&claim));
+    claim.metadata_mut().namespace = Some("outside".into());
+    assert!(!slot.allocated(&claim));
+    k8s_openapi::k8s_if_ge_1_37! {
+        let central = fabric(NodeOperations::SkipAll).unwrap().with_namespace("second").unwrap();
+        claim.allocation_results_mut().unwrap()[0].skip_node_operations = Some(vec!["*".into()]);
+        assert!(!central.allocated(&claim));
+        claim.metadata_mut().namespace = Some("second".into());
+        assert!(central.allocated(&claim));
+    }
+}
 
 fn pair(names: [&str; 2], operations: NodeOperations) -> FabricPool {
     FabricPool::new(
@@ -157,7 +181,7 @@ async fn pass(
 ) -> io::Result<()> {
     let (client, mut handle) = mock_kube_client();
     let run = async move {
-        Layout::new(true, NodeOperations::Required)?
+        Layout::new(Deployment::Multi, NodeOperations::Required)?
             .reconcile(&client)
             .await
     };
@@ -255,7 +279,7 @@ async fn no_slot_changes_on_incomplete_claim_list() {
         assert!(handle.next_request().await.is_none());
     };
     let run = async move {
-        Layout::new(true, NodeOperations::Required)?
+        Layout::new(Deployment::Multi, NodeOperations::Required)?
             .reconcile(&client)
             .await
     };
@@ -290,7 +314,7 @@ async fn failed_activation_and_lost_response_do_not_reset_a_peer() {
     .unwrap_err();
     let (client, mut handle) = mock_kube_client();
     let run = async move {
-        Layout::new(true, NodeOperations::Required)?
+        Layout::new(Deployment::Multi, NodeOperations::Required)?
             .reconcile(&client)
             .await
     };
@@ -347,7 +371,7 @@ async fn stalled_record_prevents_unsafe_activation_and_still_checks_the_peer() {
         assert!(handle.next_request().await.is_none());
     };
     let run = async move {
-        Layout::new(true, NodeOperations::Required)?
+        Layout::new(Deployment::Multi, NodeOperations::Required)?
             .reconcile(&client)
             .await
     };
@@ -358,27 +382,34 @@ async fn stalled_record_prevents_unsafe_activation_and_still_checks_the_peer() {
 #[tokio::test]
 async fn retirement_requires_the_exact_idle_backend_set() {
     let alias = Binding {
-        device: SECOND,
         name: PAIR[0].name,
+        ..PAIR[1]
     };
     assert!(Layout::configured(&[PAIR[0], alias], WRITER, NodeOperations::Required).is_err());
     let (client, mut handle) = mock_kube_client();
-    let mut swapped = idle(1);
-    assert!(Backend::from_map(&client, PAIR[0], swapped.clone()).is_err());
-    swapped.metadata_mut().name = Some(PAIR[0].name.into());
-    assert!(Backend::from_map(&client, PAIR[0], swapped).is_err());
-
     let pool = pair([SLOT, SECOND], NodeOperations::Required);
+    let first = pool.slot(SLOT).unwrap();
+    let mut swapped = idle(1);
+    assert!(Backend::from_map(&client, PAIR[0], first, swapped.clone()).is_err());
+    swapped.metadata_mut().name = Some(PAIR[0].name.into());
+    assert!(Backend::from_map(&client, PAIR[0], first, swapped).is_err());
+
     let mut records = BTreeMap::from([(
         SLOT.parse().unwrap(),
-        Backend::from_map(&client, PAIR[0], idle(0)).unwrap(),
+        Backend::from_map(&client, PAIR[0], first, idle(0)).unwrap(),
     )]);
     assert!(
         pool.withdraw(client.clone(), WRITER, &records)
             .await
             .is_err()
     );
-    let busy = Backend::from_map(&client, PAIR[1], owned(1, "b", false)).unwrap();
+    let busy = Backend::from_map(
+        &client,
+        PAIR[1],
+        pool.slot(SECOND).unwrap(),
+        owned(1, "b", false),
+    )
+    .unwrap();
     records.insert("unknown".parse().unwrap(), busy);
     assert!(
         pool.withdraw(client.clone(), WRITER, &records)
@@ -433,7 +464,11 @@ async fn incomplete_drain_stale_release_or_replacement_keeps_inventory() {
             }
             assert!(handle.next_request().await.is_none());
         };
-        assert!(tokio::join!(withdraw(client, true), script).0.is_err());
+        assert!(
+            tokio::join!(withdraw(client, Deployment::Multi), script)
+                .0
+                .is_err()
+        );
     }
 }
 
@@ -473,7 +508,9 @@ async fn idle_pool_withdrawal_preserves_foreign_inventory() {
         );
         assert!(handle.next_request().await.is_none());
     };
-    tokio::join!(withdraw(client, true), script).0.unwrap();
+    tokio::join!(withdraw(client, Deployment::Multi), script)
+        .0
+        .unwrap();
 }
 
 fn named(name: &str) -> dra::v1::Claim {
@@ -486,7 +523,7 @@ fn named(name: &str) -> dra::v1::Claim {
 #[tokio::test]
 async fn unknown_allocation_cannot_select_a_backend() {
     let root = Utf8TempDir::new().unwrap();
-    let (service, mut handle) = worker_for(root.path(), true);
+    let (service, mut handle) = worker_for(root.path(), Deployment::Multi);
     let mut unknown = claim(0, "a");
     unknown.allocation_results_mut().unwrap()[0].device = "slot-2".into();
     let script = async move {
@@ -518,7 +555,7 @@ async fn worker_batch_isolates_stale_epochs_and_cleanup() {
     let mut stale = owned(0, "a", false);
     stale.metadata_mut().uid = Some("later".into());
     for invalid in [Some(stale), Some(owned(1, "b", false)), None] {
-        let (service, mut handle) = worker_for(root, true);
+        let (service, mut handle) = worker_for(root, Deployment::Multi);
         let script = async {
             // Resolve the batch, then recheck each allocation around its backend read.
             for claim in &claims {
@@ -580,7 +617,7 @@ async fn worker_batch_isolates_stale_epochs_and_cleanup() {
             );
         }
     }
-    let (service, handle) = worker_for(root, true);
+    let (service, handle) = worker_for(root, Deployment::Multi);
     drop(handle);
     let request = tonic::Request::new(dra::v1::NodeUnprepareResourcesRequest {
         claims: vec![named("a")],
@@ -611,7 +648,7 @@ k8s_openapi::k8s_if_ge_1_37! {
             b.allocation_results_mut().unwrap()[0].skip_node_operations = Some(vec!["*".into()]);
             let (client, mut handle) = mock_kube_client();
             let run = async move {
-                Layout::new(true, NodeOperations::SkipAll)?
+                Layout::new(Deployment::Multi, NodeOperations::SkipAll)?
                     .reconcile(&client)
                     .await
             };

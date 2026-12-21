@@ -83,13 +83,43 @@ one member separately. Stop submissions and the sole writer, verify every
 record, then call [`FabricPool::ensure_drained`]. Conditionally release any
 remaining owners. Reread all records, rejecting replacements, and pass the
 complete idle set and original writer ID to [`FabricPool::withdraw`]. It
-checks the namespace again before removing the writer's inventory.
+checks for remaining claims again before removing the writer's inventory.
+
+## Sharing capacity across namespaces
+
+By default the controller lists claims only in the constructor's namespace.
+Opt in with [`FabricPool::with_namespace`] or [`FabricSlot::with_namespace`].
+Use the same fixed set on the controller, workers and retirement job.
+Each Pod still references a claim in its own namespace. Equal claim names
+in two namespaces identify separate allocations.
+
+```rust
+use k8s_device_plugin_dra_fabric::FabricPool;
+
+fn share(pool: FabricPool) -> std::io::Result<FabricPool> {
+    pool.with_namespace("fabric-second")
+}
+```
+
+With multiple namespaces the controller needs cluster-wide `list` on
+ResourceClaims. This exposes the full objects to the controller. It lists
+once per pass and checks occupancy before authorization. An allocation
+outside the permitted set blocks that slot without granting access or
+evicting its owner. Grant `patch` on `resourceclaims/status` through a
+Role in each permitted namespace. Grant local workers `get` there only
+when node operations are required. Use [`FabricSlot::validate_state`] when
+reading durable records before a release.
+
+Enforce eligibility at admission. The scheduler can allocate capacity
+before the controller sees a claim. Keep the namespaces dedicated, stop
+submissions and drain **all** of them under the old policy before changing
+membership. An outside allocation for this pool also prevents withdrawal.
 
 ## Backend contract
 
 * Run one active writer with a stable dedicated ID. Enforce the namespace
-  boundary through admission. An allocation outside the watched namespace
-  would be invisible to the controller.
+  boundary through admission. In single-namespace mode an allocation
+  elsewhere would be invisible to the controller.
 * Read a fresh [`FabricSnapshot`] before each reconciliation. Each pass
   makes at most one conditional change per slot. Poll again after success or error.
   Concurrent writes and lost responses require fresh reads.

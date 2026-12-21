@@ -41,6 +41,8 @@ pub use identity::DeviceName;
 pub use identity::DeviceNameError;
 pub use identity::DriverName;
 pub use identity::DriverNameError;
+pub use identity::NamespaceName;
+pub use identity::NamespaceNameError;
 pub use identity::NodeName;
 pub use identity::NodeNameError;
 pub use identity::PoolName;

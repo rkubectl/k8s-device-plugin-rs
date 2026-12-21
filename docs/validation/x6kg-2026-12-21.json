@@ -1,0 +1,162 @@
+{
+  "task": "k8s-device-plugin-rs-x6kg",
+  "date": "2026-12-21",
+  "scope": "Two exclusive simulated slots across two workload namespaces. No hardware, traffic isolation or admission policy tested.",
+  "test": "dra/examples/shared_fabric/tests/live.rs",
+  "testName": "tests::live::multi_namespace",
+  "testSourceBlob": "90e489bd2c6709b66a5c9995e95eab8e1e995598",
+  "infrastructure": "validate-shared-fabric.py created each private cluster, loaded the image, configured the optional gate for controller-only mode and removed the profile after the Rust test.",
+  "environment": {
+    "container": "1.8.0",
+    "helper": "1.8.0-k8s-versioned (7b8465d)",
+    "kubectl": "v1.38.0",
+    "architecture": "arm64",
+    "rosetta": false,
+    "sharedImageStore": false,
+    "workersPerCluster": 2
+  },
+  "build": {
+    "kubeletSubmodule": "98912ce841e56c346b0e9a086eee5ee6c2764832",
+    "schema": "1.37",
+    "k8sOpenapi": "0.29.0",
+    "rustc": "1.98.1",
+    "target": "aarch64-unknown-linux-gnu",
+    "profile": "dev, stripped, offline, locked",
+    "dockerfileTested": false,
+    "archiveSha256": "236800f943eb5325a77696fab75947cfa5663316496fd8629dc2174b01082ca1",
+    "driverManifest": "sha256:7af72a63789350870ce0023e8c05f2ef69010b166a2eeb655e0c7861d17a48f4",
+    "driverConfig": "sha256:9c2d435db67e236f5565aaac168669f369bc18f0c33933e215b9da4c8b1808d7"
+  },
+  "runs": [
+    {
+      "profile": "dra-fab-75c79ba555",
+      "version": "v1.37.0",
+      "a": {
+        "acquisition": {
+          "backendRevision": "770",
+          "device": "slot-0",
+          "epoch": "70d02480-4e68-4b3d-89a5-53b2e18c3598:1",
+          "readySince": "2026-12-21T13:18:33Z",
+          "uid": "bb291071-1611-46f8-a4d0-dc505f49d4e9"
+        },
+        "pods": {
+          "dra-fab-75c79ba555-worker-1": "23adc33c-f3b4-479d-8ebe-e3dc57f8482b",
+          "dra-fab-75c79ba555-worker-2": "36fee5e1-dcd6-4226-bfd8-5cb264c11684"
+        }
+      },
+      "b": {
+        "acquisition": {
+          "backendRevision": "771",
+          "device": "slot-1",
+          "epoch": "20f15782-cdbf-48e3-8b93-621216002582:1",
+          "readySince": "2026-12-21T13:18:33Z",
+          "uid": "506b4849-398b-40bd-8a96-d5c607cd3fb4"
+        },
+        "pods": {
+          "dra-fab-75c79ba555-worker-1": "d335c6a3-2c35-494f-9864-64f9d8391c3c",
+          "dra-fab-75c79ba555-worker-2": "9449f2ea-1936-47c3-8d36-d30a36dcf741"
+        }
+      },
+      "c": {
+        "acquisition": {
+          "backendRevision": "1091",
+          "device": "slot-0",
+          "epoch": "70d02480-4e68-4b3d-89a5-53b2e18c3598:2",
+          "readySince": "2026-12-21T13:20:23Z",
+          "uid": "e0f741b9-c9cd-4d8a-9bd5-8f5d7a6c2e62"
+        },
+        "pods": {
+          "dra-fab-75c79ba555-worker-1": "c0445860-402b-40cd-813e-b479f584cfc1",
+          "dra-fab-75c79ba555-worker-2": "07d7fae3-630f-45f8-b8fa-4cb2684f398d"
+        }
+      },
+      "controllers": [
+        "08aa9cde-109d-4158-9985-3286e0e1ee16",
+        "8023e56a-176e-4558-a472-8832b19aa3a8"
+      ],
+      "generation": 1,
+      "image": "sha256:9c2d435db67e236f5565aaac168669f369bc18f0c33933e215b9da4c8b1808d7",
+      "mode": "required",
+      "namespaces": [
+        "fabric-example",
+        "fabric-second",
+        "fabric-second"
+      ],
+      "slice": "3be3e38d-555b-4f2b-b644-a6a5abf39b2e",
+      "survivor": {
+        "dra-fab-75c79ba555-worker-2": "36fee5e1-dcd6-4226-bfd8-5cb264c11684"
+      },
+      "permissionChecks": 17
+    },
+    {
+      "profile": "dra-fab-5b37b40a9a",
+      "version": "v1.37.0",
+      "a": {
+        "acquisition": {
+          "backendRevision": "943",
+          "device": "slot-0",
+          "epoch": "e1226bd7-331c-4ae9-8f83-febd83e1f158:1",
+          "readySince": "2026-12-21T13:25:32Z",
+          "uid": "b31074b1-3b03-4496-bf9b-ff211059b041"
+        },
+        "pods": {
+          "dra-fab-5b37b40a9a-worker-1": "5e5ab7a9-e7bd-4d00-bbfb-a860ed4703e5",
+          "dra-fab-5b37b40a9a-worker-2": "2091a87f-ee3a-405d-819e-a32eae11d4a1"
+        }
+      },
+      "b": {
+        "acquisition": {
+          "backendRevision": "948",
+          "device": "slot-1",
+          "epoch": "3c3f1cc0-24ed-48e7-bfb0-0e86555a35d4:1",
+          "readySince": "2026-12-21T13:25:35Z",
+          "uid": "cf257ad0-ea7e-4357-95ed-71f03904a6f9"
+        },
+        "pods": {
+          "dra-fab-5b37b40a9a-worker-1": "767ef290-306b-40c0-80fe-fd9ca2536354",
+          "dra-fab-5b37b40a9a-worker-2": "c03df77d-afd7-4947-a50a-ff390617f40a"
+        }
+      },
+      "c": {
+        "acquisition": {
+          "backendRevision": "1262",
+          "device": "slot-0",
+          "epoch": "e1226bd7-331c-4ae9-8f83-febd83e1f158:2",
+          "readySince": "2026-12-21T13:27:23Z",
+          "uid": "a143e194-e475-46bc-9eb0-de80a45d8f22"
+        },
+        "pods": {
+          "dra-fab-5b37b40a9a-worker-1": "ae598294-49b3-4295-847c-1cbb4d533eeb",
+          "dra-fab-5b37b40a9a-worker-2": "1b8c2a3a-6fec-4fd4-ba01-2821384fb1b8"
+        }
+      },
+      "controllers": [
+        "47d8673f-b030-49b7-a804-6a7fabcdf4ba",
+        "662de158-c291-4f45-9bf3-91e171ef8a9f"
+      ],
+      "generation": 1,
+      "image": "sha256:9c2d435db67e236f5565aaac168669f369bc18f0c33933e215b9da4c8b1808d7",
+      "mode": "controller-only",
+      "namespaces": [
+        "fabric-example",
+        "fabric-second",
+        "fabric-second"
+      ],
+      "slice": "c495c40b-631b-45fc-9ca2-282ed192b869",
+      "survivor": {
+        "dra-fab-5b37b40a9a-worker-1": "5e5ab7a9-e7bd-4d00-bbfb-a860ed4703e5"
+      },
+      "permissionChecks": 17
+    }
+  ],
+  "verifiedInBoth": {
+    "placement": "A and B referenced fabric-a in fabric-example and fabric-second respectively. Each had two Pods across both workers. C used fabric-c in fabric-second.",
+    "saturation": "Both C Pods reported 2 cannot allocate all claims before and after the controller restart and while A had one remaining Pod.",
+    "restart": "Controller UID changed. Slice UID and generation, A and B Pods and their acquisitions stayed unchanged.",
+    "release": "A retained its claim but lost allocation after the final Pod left. C acquired the same device at epoch 2.",
+    "peer": "B retained its Pod UIDs, claim UID, device, epoch, backend revision and Ready time.",
+    "permissions": "kubectl auth can-i allowed cluster list and denied watch for the controller. In fabric-example, fabric-second and default it denied controller get and main-resource patch and node status patch. It allowed controller status patch only in the two configured namespaces. Node get was allowed only there in required mode.",
+    "retirement": "Withdrawal refused before claim deletion. After deletion both records were Idle and no driver slices remained. Required workers had no leftover CDI metadata or journals."
+  },
+  "cleanup": "Both disposable profiles removed. Profile inventory, VM states, images, properties, bundled plugin checksums, kubeconfig and context matched the baseline between runs and after cleanup."
+}

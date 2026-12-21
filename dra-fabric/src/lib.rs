@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::io;
 
 use async_trait::async_trait;
@@ -25,6 +26,7 @@ use k8s_device_plugin_dra_core::DeviceBinding;
 use k8s_device_plugin_dra_core::DeviceName;
 use k8s_device_plugin_dra_core::DriverName;
 use k8s_device_plugin_dra_core::InventoryDevice;
+use k8s_device_plugin_dra_core::NamespaceName;
 use k8s_device_plugin_dra_core::PoolDevice;
 use k8s_device_plugin_dra_core::PoolName;
 use k8s_device_plugin_dra_core::ResourcePool;
@@ -52,7 +54,7 @@ impl TryFrom<&resourcev1::ResourceClaim> for Owner {
     fn try_from(claim: &resourcev1::ResourceClaim) -> io::Result<Self> {
         let owner = Self {
             namespace: claim.namespace().unwrap_or_default(),
-            name: claim.name_any(),
+            name: claim.metadata().name.clone().unwrap_or_default(),
             uid: claim.uid().unwrap_or_default(),
         };
         owner.validate()?;
@@ -92,6 +94,10 @@ impl State {
     /// # Errors
     /// Rejects incomplete reservations or owners outside the watched namespace.
     pub fn validate(&self, namespace: &str) -> io::Result<()> {
+        self.validate_in([namespace])
+    }
+
+    fn validate_in<'a>(&self, namespaces: impl IntoIterator<Item = &'a str>) -> io::Result<()> {
         let owner = match self {
             Self::Idle => return Ok(()),
             Self::Pending { revision, .. } if revision.is_empty() => {
@@ -100,7 +106,7 @@ impl State {
             Self::Active(owner) | Self::Pending { owner, .. } => owner,
         };
         owner.validate()?;
-        if owner.namespace != namespace {
+        if !namespaces.into_iter().any(|name| name == owner.namespace) {
             return Err(io::Error::other("fabric owner outside watched namespace"));
         }
         Ok(())
@@ -131,13 +137,13 @@ pub trait FabricSnapshot: Send + Sync {
 }
 
 /// One exclusive slot, shared by the consumers of one named claim.
-/// Restrict use of the driver to this namespace through admission policy.
+/// Restrict use of the driver to the configured namespaces through admission.
 #[derive(Clone, Debug)]
 pub struct FabricSlot {
     driver: DriverName,
     pool: PoolName,
     device: DeviceName,
-    namespace: String,
+    namespaces: BTreeSet<NamespaceName>,
     request: String,
     ready: String,
     failed: String,
@@ -252,7 +258,7 @@ impl FabricSlot {
     /// Configure the exact allocation and the policy to verify on every result.
     ///
     /// # Errors
-    /// Returns an error for an empty namespace or request.
+    /// Returns an error for an invalid namespace or empty request.
     pub fn new(
         driver: DriverName,
         pool: PoolName,
@@ -261,10 +267,10 @@ impl FabricSlot {
         request: impl Into<String>,
         operations: NodeOperations,
     ) -> io::Result<Self> {
-        let namespace = namespace.into();
+        let namespace = NamespaceName::try_from(namespace.into()).map_err(io::Error::other)?;
         let request = request.into();
-        if namespace.is_empty() || request.is_empty() {
-            return Err(io::Error::other("missing fabric namespace or request"));
+        if request.is_empty() {
+            return Err(io::Error::other("missing fabric request"));
         }
         Ok(Self {
             ready: format!("{driver}/Ready"),
@@ -272,10 +278,33 @@ impl FabricSlot {
             driver,
             pool,
             device,
-            namespace,
+            namespaces: BTreeSet::from([namespace]),
             request,
             operations,
         })
+    }
+
+    /// Permit an additional dedicated workload namespace.
+    ///
+    /// # Errors
+    /// Rejects invalid or duplicate namespace names.
+    pub fn with_namespace(mut self, namespace: impl Into<String>) -> io::Result<Self> {
+        let name = NamespaceName::try_from(namespace.into()).map_err(io::Error::other)?;
+        self.add_namespace(name)?;
+        Ok(self)
+    }
+
+    fn add_namespace(&mut self, name: NamespaceName) -> io::Result<()> {
+        if !self.namespaces.insert(name) {
+            return Err(io::Error::other("duplicate fabric namespace"));
+        }
+        Ok(())
+    }
+
+    /// Whether this slot permits a claim from the specified namespace.
+    #[must_use]
+    pub fn permits(&self, namespace: &str) -> bool {
+        self.namespaces.contains(namespace)
     }
 
     fn binding(&self) -> DeviceBinding {
@@ -294,7 +323,7 @@ impl FabricSlot {
         claim: &resourcev1::ResourceClaim,
         snapshot: &impl FabricSnapshot,
     ) -> io::Result<bool> {
-        snapshot.state().validate(&self.namespace)?;
+        self.validate_state(snapshot.state())?;
         Ok(!snapshot.epoch().is_empty()
             && claim.metadata().deletion_timestamp.is_none()
             && self.allocated(claim)
@@ -308,7 +337,11 @@ impl FabricSlot {
         let Some([device]) = claim.allocation_results() else {
             return false;
         };
-        claim.metadata().namespace.as_deref() == Some(self.namespace.as_str())
+        claim
+            .metadata()
+            .namespace
+            .as_deref()
+            .is_some_and(|ns| self.permits(ns))
             && device.driver == self.driver.as_str()
             && device.pool == self.pool.as_str()
             && device.device == self.device.as_str()
@@ -328,23 +361,10 @@ impl FabricSlot {
     ) -> io::Result<Option<&'a resourcev1::ResourceClaim>> {
         let mut owner = None;
         for claim in items {
-            let Some(results) = claim.allocation_results() else {
-                if claim.allocation().is_some() {
-                    return Err(io::Error::other("incomplete device allocation"));
-                }
-                continue;
-            };
-            if results.is_empty()
-                || results
+            if !claim.allocation_results().is_some_and(|results| {
+                results
                     .iter()
-                    .any(|r| r.driver.is_empty() || r.pool.is_empty() || r.device.is_empty())
-            {
-                return Err(io::Error::other("malformed device allocation"));
-            }
-            if !results.iter().any(|r| {
-                r.driver == self.driver.as_str()
-                    && r.pool == self.pool.as_str()
-                    && r.device == self.device.as_str()
+                    .any(|r| self.in_pool(r) && r.device == self.device.as_str())
             }) {
                 continue;
             }
@@ -361,6 +381,10 @@ impl FabricSlot {
             }
         }
         Ok(owner)
+    }
+
+    fn in_pool(&self, result: &resourcev1::DeviceRequestAllocationResult) -> bool {
+        result.driver == self.driver.as_str() && result.pool == self.pool.as_str()
     }
 
     fn is_slot(&self, status: &resourcev1::AllocatedDeviceStatus) -> bool {
@@ -481,10 +505,20 @@ impl FabricSlot {
             },
             "status": { "devices": devices }
         });
+        let namespace = metadata
+            .namespace
+            .as_deref()
+            .filter(|ns| self.permits(ns))
+            .ok_or_else(|| io::Error::other("unauthorized fabric namespace"))?;
+        let name = metadata
+            .name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| io::Error::other("missing fabric claim name"))?;
         client
-            .resource_claims(&self.namespace)
+            .resource_claims(namespace)
             .patch_status(
-                &claim.name_any(),
+                name,
                 &api::PatchParams::apply(self.driver.as_str()),
                 &api::Patch::Merge(&patch),
             )
@@ -494,11 +528,12 @@ impl FabricSlot {
     }
 
     async fn claims(&self, client: &kube::Client) -> io::Result<Vec<resourcev1::ResourceClaim>> {
-        let listed = client
-            .resource_claims(&self.namespace)
-            .list(&default())
-            .await
-            .map_err(io::Error::other)?;
+        let api = match self.namespaces.first() {
+            Some(name) if self.namespaces.len() == 1 => client.resource_claims(name.as_str()),
+            Some(_) => client.all_resource_claims(),
+            None => return Err(io::Error::other("missing fabric namespace")),
+        };
+        let listed = api.list(&default()).await.map_err(io::Error::other)?;
         if listed
             .metadata
             .continue_
@@ -506,16 +541,44 @@ impl FabricSlot {
         {
             return Err(io::Error::other("partial claim list"));
         }
+        // Classify the complete observation before any slot can release its
+        // owner. An incomplete result cannot establish which slot is occupied.
+        for claim in &listed.items {
+            if claim.allocation().is_none() {
+                continue;
+            }
+            let results = claim
+                .allocation_results()
+                .ok_or_else(|| io::Error::other("incomplete device allocation"))?;
+            if results.is_empty()
+                || results
+                    .iter()
+                    .any(|r| r.driver.is_empty() || r.pool.is_empty() || r.device.is_empty())
+            {
+                return Err(io::Error::other("malformed device allocation"));
+            }
+        }
         Ok(listed.items)
     }
 
-    /// Verify that the dedicated namespace is empty before retiring inventory.
+    /// Verify that all dedicated namespaces are empty before retiring inventory.
     /// Stop new submissions first. Recheck after releasing any residual owner.
     ///
     /// # Errors
-    /// Fails on any remaining claim, partial list or API error.
+    /// Fails on any claim in scope, an outside allocation in this pool,
+    /// an incomplete observation or an API error.
     pub async fn ensure_drained(&self, client: &kube::Client) -> io::Result<()> {
-        if !self.claims(client).await?.is_empty() {
+        if self.claims(client).await?.iter().any(|claim| {
+            self.namespaces.len() == 1
+                || claim
+                    .metadata()
+                    .namespace
+                    .as_deref()
+                    .is_none_or(|ns| ns.is_empty() || self.permits(ns))
+                || claim
+                    .allocation_results()
+                    .is_some_and(|results| results.iter().any(|r| self.in_pool(r)))
+        }) {
             return Err(io::Error::other(
                 "remove all fixture claims before withdrawal",
             ));
@@ -539,8 +602,16 @@ impl FabricSlot {
         self.transition(client, backend, &items, true).await
     }
 
+    /// Check a stored owner before acting on a backend record, including release.
+    ///
+    /// # Errors
+    /// Rejects incomplete state or an owner outside the configured namespaces.
+    pub fn validate_state(&self, state: &State) -> io::Result<()> {
+        state.validate_in(self.namespaces.iter().map(NamespaceName::as_str))
+    }
+
     fn validate_snapshot(&self, backend: &impl FabricSnapshot) -> io::Result<()> {
-        backend.state().validate(&self.namespace)?;
+        self.validate_state(backend.state())?;
         if backend.state() != &State::Idle && backend.epoch().is_empty() {
             return Err(io::Error::other("missing fabric epoch"));
         }
@@ -604,6 +675,8 @@ mod tests {
         };
         let active = State::Active(owner.clone());
         active.validate("workers").unwrap();
+        active.validate_in(["others", "workers"]).unwrap();
+        assert!(active.validate_in(["others", "team"]).is_err());
         assert!(active.validate("other").is_err());
         let pending = State::Pending {
             owner,

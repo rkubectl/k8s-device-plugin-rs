@@ -19,7 +19,7 @@ impl FabricPool {
     /// Configure the exclusive devices Kubernetes can choose for a claim.
     ///
     /// # Errors
-    /// Rejects an empty set, duplicate devices, or a missing namespace or request.
+    /// Rejects an empty set, duplicate devices, an invalid namespace or an empty request.
     pub fn new(
         driver: DriverName,
         pool: PoolName,
@@ -58,6 +58,19 @@ impl FabricPool {
     )]
     fn first(&self) -> &FabricSlot {
         self.slots.values().next().expect("nonempty fabric pool")
+    }
+
+    /// Permit an additional dedicated workload namespace on every slot.
+    /// Configure the same namespaces on the controller, nodes and retirement job.
+    ///
+    /// # Errors
+    /// Rejects invalid or duplicate namespace names.
+    pub fn with_namespace(mut self, namespace: impl Into<String>) -> io::Result<Self> {
+        let name = NamespaceName::try_from(namespace.into()).map_err(io::Error::other)?;
+        for slot in self.slots.values_mut() {
+            slot.add_namespace(name.clone())?;
+        }
+        Ok(self)
     }
 
     /// Device identities in stable publication order.
@@ -158,7 +171,8 @@ impl FabricPool {
     /// Check that no claims remain after stopping submissions and publication.
     ///
     /// # Errors
-    /// Fails on an incomplete list, API error or remaining claim.
+    /// Fails on an incomplete list, API error, a remaining claim in a
+    /// configured namespace or an outside allocation in this pool.
     pub async fn ensure_drained(&self, client: &kube::Client) -> io::Result<()> {
         self.first().ensure_drained(client).await
     }
@@ -195,6 +209,20 @@ mod tests {
             "fabric",
             NodeOperations::Required,
         )
+    }
+
+    #[test]
+    fn namespaces_are_explicit_and_common_to_all_slots() {
+        let original = pool(&["a", "b"]).unwrap();
+        for invalid in ["", "*", "work", "other.team", "Other", "../work"] {
+            assert!(original.clone().with_namespace(invalid).is_err());
+        }
+        let expanded = original.with_namespace("second").unwrap();
+        for slot in expanded.slots.values() {
+            assert!(slot.permits("work"));
+            assert!(slot.permits("second"));
+            assert!(!slot.permits("third"));
+        }
     }
 
     #[test]

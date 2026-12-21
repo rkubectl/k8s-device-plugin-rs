@@ -119,7 +119,7 @@ impl Participant {
             .get(CLAIM)
             .await
             .map_err(io::Error::other)?;
-        let backend = Backend::read(client, SINGLE).await?;
+        let backend = Backend::read(client, SINGLE, &self.slot).await?;
         if claim.name_any() != CLAIM
             || !reserved(&claim, &self.name, &self.uid)
             || !self.slot.ready(&claim, &backend)?

@@ -28,8 +28,7 @@ impl Endpoint {
         let [device] = resolved.devices.as_slice() else {
             return Err(unavailable());
         };
-        if claim.namespace != NAMESPACE
-            || device.pool_name.as_str() != POOL
+        if device.pool_name.as_str() != POOL
             || device.admin_access()
             || device.request_name.as_deref() != Some("fabric")
         {
@@ -39,6 +38,7 @@ impl Endpoint {
             .layout
             .pool
             .slot(&device.device_name)
+            .filter(|slot| slot.permits(&claim.namespace))
             .ok_or_else(unavailable)?;
         let binding = self.layout.bindings[&device.device_name];
 
@@ -51,21 +51,25 @@ impl Endpoint {
         };
         let current = read().await?;
         let metadata = current.metadata();
-        if metadata.uid.as_ref() != Some(&claim.uid)
+        if metadata.namespace.as_ref() != Some(&claim.namespace)
+            || metadata.uid.as_ref() != Some(&claim.uid)
             || metadata.name.as_ref() != Some(&claim.name)
             || metadata.deletion_timestamp.is_some()
             || !slot.allocated(&current)
         {
             return Err(unavailable());
         }
-        let backend = Backend::read(&self.client, binding)
+        let backend = Backend::read(&self.client, binding, slot)
             .await
             .map_err(|_| unavailable())?;
         if !slot.ready(&current, &backend).map_err(|_| unavailable())? {
             return Err(unavailable());
         }
         let latest = read().await?;
-        if latest.allocation() != current.allocation()
+        if latest.metadata().namespace != metadata.namespace
+            || latest.metadata().name != metadata.name
+            || latest.metadata().uid != metadata.uid
+            || latest.allocation() != current.allocation()
             || !slot.ready(&latest, &backend).map_err(|_| unavailable())?
         {
             return Err(unavailable());
@@ -103,20 +107,20 @@ pub(super) fn service(
     client: kube::Client,
     driver: DriverName,
     options: DeviceMetadataOptions,
-    multi: bool,
+    deployment: Deployment,
 ) -> io::Result<DraPluginService> {
     let resolver = ClaimResolver::new(client.clone(), driver.clone());
     DraPluginService::new(
         resolver,
         Endpoint {
             client,
-            layout: Layout::new(multi, NodeOperations::Required)?,
+            layout: Layout::new(deployment, NodeOperations::Required)?,
         },
     )
     .with_device_metadata(driver, options)
 }
 
-pub(super) async fn run(client: kube::Client, multi: bool) -> io::Result<()> {
+pub(super) async fn run(client: kube::Client, deployment: Deployment) -> io::Result<()> {
     let driver = DRIVER.parse::<DriverName>().map_err(io::Error::other)?;
     let directory = Utf8Path::new(dra::KUBELET_PLUGINS_PATH).join(DRIVER);
     let registration = DraRegistrationServer::new(&driver, directory.join("plugin.sock"));
@@ -126,7 +130,7 @@ pub(super) async fn run(client: kube::Client, multi: bool) -> io::Result<()> {
         client,
         driver.clone(),
         DeviceMetadataOptions::v1beta1(),
-        multi,
+        deployment,
     )?
     .spawn(&driver)
     .await?;
