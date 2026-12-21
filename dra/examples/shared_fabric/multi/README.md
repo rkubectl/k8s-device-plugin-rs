@@ -15,6 +15,12 @@ The [ownership protocol](../../../../dra-fabric/README.md) requires one
 active writer and independent capacity. ConfigMaps simulate that capacity.
 This example cannot establish physical isolation or test traffic.
 
+The [two Kubernetes 1.37.0 runs](../../../../docs/validation/ff5t-2026-12-21.json)
+used the same native arm64 image. In both modes C acquired A's former
+slot at epoch 2. B retained its original Pods, epoch, Ready timestamp and
+backend revision through the controller restart and handoff. The driver
+was built offline for GNU Linux. The musl Dockerfile was outside these runs.
+
 ## Run the acceptance test
 
 Use a fresh, disposable Kubernetes 1.37.0 cluster with one tainted control

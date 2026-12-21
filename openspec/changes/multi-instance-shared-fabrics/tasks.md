@@ -21,5 +21,5 @@
 ## 4. Integrated acceptance
 
 - [x] 4.1 Run the DRA library and example suites on schemas 1.36 and 1.37, independent consumer checks, `mise run ci` and strict OpenSpec validation. Record results and verify the retained 1.38 replay archive still matches its baseline.
-- [ ] 4.2 On separate native arm64 Kubernetes 1.37.0 two-worker clusters with Rosetta disabled, run the node-attached and gated controller-only scenarios. Record both active pairs, mode-specific metadata, C waiting for capacity, a controller restart, A scaling from two to one to zero, and C acquiring A's freed device with a fresh epoch while B remains unchanged.
-- [ ] 4.3 Verify withdrawal refuses an incomplete drain, then retire both slots, confirm zero owned slices and compare host inventories and kubeconfig with the initial state. Commit dated evidence and record the simulation limits and verification results in Beads.
+- [x] 4.2 On separate native arm64 Kubernetes 1.37.0 two-worker clusters with Rosetta disabled, run the node-attached and gated controller-only scenarios. Record both active pairs, mode-specific metadata, C waiting for capacity, a controller restart, A scaling from two to one to zero, and C acquiring A's freed device with a fresh epoch while B remains unchanged.
+- [x] 4.3 Verify withdrawal refuses an incomplete drain, then retire both slots, confirm zero owned slices and compare host inventories and kubeconfig with the initial state. Commit dated evidence and record the simulation limits and verification results in Beads.

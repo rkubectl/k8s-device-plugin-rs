@@ -1,0 +1,160 @@
+{
+  "task": "k8s-device-plugin-rs-ff5t",
+  "date": "2026-12-21",
+  "scope": "Two simulated independent fabric slots. No hardware capacity, data-plane traffic or isolation testing.",
+  "test": "dra/examples/shared_fabric/tests/live.rs",
+  "testSourceCommit": "2f18bbab813fdde9e7a1e8b3b6d927970cd1f317",
+  "infrastructure": "Existing validate-shared-fabric.py cluster and image helpers invoked with the Rust multi_instance test as the exercise.",
+  "environment": {
+    "container": "1.8.0",
+    "helper": "1.8.0-k8s-versioned (7b8465d)",
+    "kubectl": "v1.38.0",
+    "architecture": "arm64",
+    "rosetta": false,
+    "sharedImageStore": false,
+    "workersPerCluster": 2
+  },
+  "build": {
+    "commit": "d1d338104ab1f8e742c7cf763b25c7d0c375a7d4",
+    "kubeletSubmodule": "98912ce841e56c346b0e9a086eee5ee6c2764832",
+    "schema": "1.37",
+    "k8sOpenapi": "0.29.0",
+    "rustc": "1.98.1",
+    "target": "aarch64-unknown-linux-gnu",
+    "profile": "dev, stripped, offline, locked",
+    "dockerfileTested": false,
+    "archiveSha256": "5b20484c0cd9b2d93ab3f46b9e5d773ea7673c8c466e1dc662bd7bb45bc6eaf8",
+    "driverManifest": "sha256:95415ff2084a9c75ad0d8b67b81c7858308bc61630ddc6f247c8316b95576749",
+    "driverConfig": "sha256:ca13471e1311ac06dcd106a7c74f7429c28963266f5cff495a3838be2efe2cff"
+  },
+  "runs": [
+    {
+      "profile": "dra-fab-4d98476e84",
+      "version": "v1.37.0",
+      "a": {
+        "acquisition": {
+          "backendRevision": "765",
+          "device": "slot-0",
+          "epoch": "9875161f-77cb-4009-9595-5abcf818b6c8:1",
+          "readySince": "2026-12-21T05:39:50Z",
+          "uid": "9b12430c-8de2-4247-a788-f39be3128af6"
+        },
+        "pods": {
+          "dra-fab-4d98476e84-worker-1": "9cff3b75-8c6b-407a-bb87-316c0e942e7d",
+          "dra-fab-4d98476e84-worker-2": "59428c6a-327e-420f-91f0-65f74ebf0937"
+        }
+      },
+      "b": {
+        "acquisition": {
+          "backendRevision": "766",
+          "device": "slot-1",
+          "epoch": "b26e1be0-f1d0-404e-b67f-9e92bd0b62b9:1",
+          "readySince": "2026-12-21T05:39:50Z",
+          "uid": "8b753565-c869-409e-8863-6583f646cd1a"
+        },
+        "pods": {
+          "dra-fab-4d98476e84-worker-1": "59c1d483-dc08-4cc1-bcbd-bdbb5b6eac48",
+          "dra-fab-4d98476e84-worker-2": "fc1a13e7-3e7c-4040-b847-f6ab8eb0b7dc"
+        }
+      },
+      "c": {
+        "acquisition": {
+          "backendRevision": "1091",
+          "device": "slot-0",
+          "epoch": "9875161f-77cb-4009-9595-5abcf818b6c8:2",
+          "readySince": "2026-12-21T05:41:42Z",
+          "uid": "0e91f6c3-dd58-4b1f-9c84-55be01bbb1c5"
+        },
+        "pods": {
+          "dra-fab-4d98476e84-worker-1": "5d8f68a5-1b19-4943-80d6-fe9cc338f555",
+          "dra-fab-4d98476e84-worker-2": "70ff1020-0563-4c6c-adff-7d7502dd6c2b"
+        }
+      },
+      "controllers": [
+        "55fa03d0-0b67-40fa-9290-5663fdc4c3cc",
+        "55b85ac9-7350-4c11-baec-b61e9406bed1"
+      ],
+      "generation": 1,
+      "image": "sha256:ca13471e1311ac06dcd106a7c74f7429c28963266f5cff495a3838be2efe2cff",
+      "mode": "required",
+      "slice": "4674c227-6dcd-4c8d-9523-f80d3c9f671c",
+      "survivor": {
+        "dra-fab-4d98476e84-worker-1": "9cff3b75-8c6b-407a-bb87-316c0e942e7d"
+      },
+      "nodePlugins": 2,
+      "metadata": "Verified claim UID, name, request, driver, pool and allocated device inside each participant."
+    },
+    {
+      "profile": "dra-fab-4c10926508",
+      "version": "v1.37.0",
+      "a": {
+        "acquisition": {
+          "backendRevision": "942",
+          "device": "slot-0",
+          "epoch": "93f5c367-33f3-4448-9a0b-4c4f2eb229e2:1",
+          "readySince": "2026-12-21T05:46:43Z",
+          "uid": "f039ec6b-b320-43cf-8051-5a103ee7d389"
+        },
+        "pods": {
+          "dra-fab-4c10926508-worker-1": "f3f2b432-fb3d-44d2-b3ef-40e9ce604b9d",
+          "dra-fab-4c10926508-worker-2": "805eb071-b797-4168-89e7-dd513a1180ad"
+        }
+      },
+      "b": {
+        "acquisition": {
+          "backendRevision": "943",
+          "device": "slot-1",
+          "epoch": "6061d1bf-f925-49f8-ad6e-8779da05bf00:1",
+          "readySince": "2026-12-21T05:46:44Z",
+          "uid": "43827f19-2485-4235-9ad8-4968fd2d4c47"
+        },
+        "pods": {
+          "dra-fab-4c10926508-worker-1": "36fbf732-ecb5-4a49-a19c-8b893a7edace",
+          "dra-fab-4c10926508-worker-2": "f0ff36a3-5d00-4481-a4ce-088f2d8b6137"
+        }
+      },
+      "c": {
+        "acquisition": {
+          "backendRevision": "1257",
+          "device": "slot-0",
+          "epoch": "93f5c367-33f3-4448-9a0b-4c4f2eb229e2:2",
+          "readySince": "2026-12-21T05:48:32Z",
+          "uid": "bbb50877-c31f-40e9-8584-d683af6c4140"
+        },
+        "pods": {
+          "dra-fab-4c10926508-worker-1": "17ba1b1b-ffd4-4300-8a97-549f8b6e513e",
+          "dra-fab-4c10926508-worker-2": "28f273d3-5562-4400-8057-1f091f0e0ab0"
+        }
+      },
+      "controllers": [
+        "9acff7b6-dfff-4b94-94dd-31e7cc6ff506",
+        "4c26261a-ca1b-43cd-965b-b7f4340cd02d"
+      ],
+      "generation": 1,
+      "image": "sha256:ca13471e1311ac06dcd106a7c74f7429c28963266f5cff495a3838be2efe2cff",
+      "mode": "controller-only",
+      "slice": "e9ea88e1-0f06-43f7-90f5-f07c11840cd3",
+      "survivor": {
+        "dra-fab-4c10926508-worker-2": "805eb071-b797-4168-89e7-dd513a1180ad"
+      },
+      "nodePlugins": 0,
+      "featureGate": "DRAOptionalNodeOperations",
+      "metadata": "Verified wildcard skip on slice and allocations, absent metadata in each participant and no plugin or CDI files on workers."
+    }
+  ],
+  "verifiedInBoth": {
+    "placement": "Each pair ran across both workers with its own reserved claim. A and B occupied different devices.",
+    "waiting": "Both C Pods reported 2 cannot allocate all claims before restart, after restart and with one remaining A consumer.",
+    "restart": "New controller UID, unchanged slice UID and generation, unchanged A and B acquisitions and Pod UIDs.",
+    "release": "A retained its claim object and lost allocation after the last consumer left. C acquired the same device with a new epoch.",
+    "stablePeer": "B retained both Pod UIDs, device, claim UID, epoch, backend revision and Ready transition time at all checkpoints.",
+    "permissions": "Controller get and update on both named records, node get only in required mode, neither account authorized on the original record.",
+    "retirement": "Withdrawal refused while claims remained. After deletion both verified records were Idle, no driver slices remained and worker cleanup passed."
+  },
+  "cleanup": "Disposable profiles removed. Preserved host inventories, stopped states, kubeconfig and context, Container properties and bundled plugin checksums.",
+  "replayArchive": {
+    "baseline": "rj24-2026-12-19.json",
+    "verifiedSha256": "3af28c1c49f63c5794816486b07a9587ac24009cb503635e8756d8a29caac03e",
+    "server138Tested": false
+  }
+}
