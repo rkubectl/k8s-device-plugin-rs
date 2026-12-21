@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(unix)]
+mod nats;
+
 const CLAIMS: &str = "/apis/resource.k8s.io/v1/resourceclaims";
 
 #[tokio::test]
@@ -121,6 +124,39 @@ async fn all_claims(handle: &mut kube_mock::MockKubeHandle, items: Vec<resourcev
     assert_eq!(list.uri().path(), CLAIMS);
 }
 
+fn patch_status(
+    claims: &mut [resourcev1::ResourceClaim],
+    path: &str,
+    mut value: json::Value,
+) -> Vec<u8> {
+    let claim = claims
+        .iter_mut()
+        .find(|claim| claim.uid().as_deref() == value["metadata"]["uid"].as_str())
+        .unwrap();
+    let ns = claim.namespace().unwrap();
+    assert!([NAMESPACE, OTHER_NAMESPACE].contains(&ns.as_str()));
+    assert_eq!(
+        path,
+        format!(
+            "/apis/resource.k8s.io/v1/namespaces/{ns}/resourceclaims/{}/status",
+            claim.name_any()
+        )
+    );
+    assert_eq!(
+        value["metadata"]["resourceVersion"],
+        claim.resource_version().unwrap()
+    );
+    claim.status.as_mut().unwrap().devices =
+        Some(json::from_value(value["status"]["devices"].take()).unwrap());
+    claim
+        .metadata_mut()
+        .resource_version
+        .as_mut()
+        .unwrap()
+        .push('x');
+    json::to_vec(claim).unwrap()
+}
+
 // A new controller on each pass. Only writes observed on the wire persist.
 struct Tenants {
     maps: [corev1::ConfigMap; 2],
@@ -152,7 +188,7 @@ impl Tenants {
             while let Some((request, send)) = handle.next_request().await {
                 let path = request.uri().path().to_owned();
                 let method = request.method().clone();
-                let mut value = body(request).await;
+                let value = body(request).await;
                 let bytes = if method == http::Method::PUT {
                     let index = (0..2).find(|i| map_path(*i) == path).unwrap();
                     let map = &mut self.maps[index];
@@ -170,33 +206,7 @@ impl Tenants {
                     json::to_vec(map).unwrap()
                 } else {
                     assert_eq!(method, http::Method::PATCH);
-                    let claim = self
-                        .claims
-                        .iter_mut()
-                        .find(|claim| claim.uid().as_deref() == value["metadata"]["uid"].as_str())
-                        .unwrap();
-                    let ns = claim.namespace().unwrap();
-                    assert!([NAMESPACE, OTHER_NAMESPACE].contains(&ns.as_str()));
-                    assert_eq!(
-                        path,
-                        format!(
-                            "/apis/resource.k8s.io/v1/namespaces/{ns}/resourceclaims/{}/status",
-                            claim.name_any()
-                        )
-                    );
-                    assert_eq!(
-                        value["metadata"]["resourceVersion"],
-                        claim.resource_version().unwrap()
-                    );
-                    claim.status.as_mut().unwrap().devices =
-                        Some(json::from_value(value["status"]["devices"].take()).unwrap());
-                    claim
-                        .metadata_mut()
-                        .resource_version
-                        .as_mut()
-                        .unwrap()
-                        .push('x');
-                    json::to_vec(claim).unwrap()
+                    patch_status(&mut self.claims, &path, value)
                 };
                 send.send_response(http::Response::new(client::Body::from(bytes)));
             }

@@ -21,6 +21,10 @@ The optional [collective workload](collective/README.md) holds application
 startup until two participants have checked the same allocation. The
 ordinary Deployment starts each participant independently.
 
+To exchange messages over a software fabric, run the
+[local Core NATS test](#local-core-nats-test). It uses the same pool
+reconciliation with a real broker and a mock Kubernetes API.
+
 ## How it works
 
 1. The [controller](main.rs) publishes one copy of `island-a/slot-0` with
@@ -73,6 +77,46 @@ unprepare handlers and independent temporary CDI stores with a mock API.
 They cover interrupted writes, conflict recovery, same-UID reuse, partial
 attachment and guarded withdrawal. The live test also hides a release from
 the controller and requires a stale conditional release to fail.
+
+## Local Core NATS test
+
+On a Unix host with `nats-server` on `PATH` (tested with 2.15.4), run
+the following from the workspace root. No cluster or existing broker is
+needed. The 1.37 schema exercises both node policies. With 1.36 the same
+command exercises the required-node policy and broker failure.
+
+```sh
+K8S_OPENAPI_ENABLED_VERSION=1.37 cargo test --locked -p k8s-device-plugin-dra \
+  --example shared_fabric -- --ignored tests::pool::namespaces::nats::
+```
+
+The [test backend](tests/pool/namespaces/nats.rs) implements
+`FabricSnapshot` for two in-memory slots. Each test starts its own broker
+on a random loopback port. Two claims named `shared` in different
+namespaces use the same subject, `fabric.ping`.
+
+1. Reserve a fresh epoch. Activation provisions one NATS account for the
+   claim UID and epoch, with two independent users and no account imports
+   or exports. Both connections must succeed before the slot becomes
+   Active. The next reconciliation reports Ready.
+2. A request reaches the responder in its own account. The same request
+   from the other account gets `NoResponders`. Repeat in both directions.
+3. Remove the account and reload the broker. Check both clients disconnect
+   and their credentials fail authentication before marking the slot Idle.
+   Reallocate the same claim UID and check an old login still fails.
+   The other pair retains its connection IDs and continues exchanging messages.
+4. In a separate run, stop the broker before releasing one slot and
+   activating the other. The first retains its owner and the second
+   stays Pending.
+
+Credentials last for one acquisition and stay in the test process and a
+private temporary broker configuration. Claim status carries only public
+identity and epoch data. The deployed example still uses ConfigMaps.
+This test covers Core NATS messaging on loopback. It does not exercise
+Pod credential delivery, TLS, broker recovery, durable delivery or network
+interface isolation. For a cluster deployment, use authenticated TLS,
+short-lived credentials delivered through a protected workload identity,
+and durable ownership records that survive controller and broker restarts.
 
 ## Repeatable two-worker test
 

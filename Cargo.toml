@@ -12,11 +12,13 @@ license = "Apache-2.0"
 
 
 [workspace.dependencies]
+async-nats = { version = "0.53", default-features = false, features = ["ring"] }
 async-trait = "0.1"
 bigdecimal = "0.4.11"
 camino = "1.2.6"
 camino-tempfile = "1.4.1"
 futures = "0.3"
+getrandom = "0.4"
 http = "1.4"
 http-body-util = "0.1"
 hyper-util = "0.1"
