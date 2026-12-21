@@ -3,9 +3,6 @@ use tokio::sync::mpsc;
 
 use super::*;
 
-pub use k8s_quantity::Quantity;
-pub use k8s_quantity::QuantityParseError;
-
 pub use attribute::AttributeValue;
 pub use inventory::CounterSet;
 pub use inventory::DeviceBinding;

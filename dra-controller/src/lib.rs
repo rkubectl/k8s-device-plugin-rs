@@ -27,6 +27,7 @@ use k8s_device_plugin_dra_core::PoolDevice;
 use k8s_device_plugin_dra_core::PoolInventory;
 use k8s_device_plugin_dra_core::PoolName;
 use k8s_device_plugin_dra_core::ResourcePool;
+use k8s_quantity::Quantity;
 
 pub use device_status::ClaimDeviceStatus;
 pub use device_status::ClaimDeviceStatusError;
@@ -34,6 +35,8 @@ pub use device_status::ClaimDeviceStatusKey;
 pub use device_status::ClaimDeviceStatusPublishOutcome;
 pub use device_status::ClaimDeviceStatusPublisher;
 pub use ext::KubeClientExt;
+pub use ext::NamespaceArg;
+pub use ext::OptionExt;
 pub use ext::ResourceClaimExt;
 pub use ext::TimeExt;
 pub use pool_status::PoolStatusClient;

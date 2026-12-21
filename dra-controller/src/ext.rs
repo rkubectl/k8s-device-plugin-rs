@@ -1,3 +1,4 @@
+use k8s_openapi::NamespaceResourceScope;
 use k8s_openapi::jiff;
 
 use super::*;
@@ -6,6 +7,46 @@ mod sealed {
     pub trait Sealed {}
 
     impl Sealed for kube::Client {}
+}
+
+/// A namespace selector for [`KubeClientExt`] factories.
+///
+/// Pass a string slice, an owned or borrowed `String`, a [`ClaimRef`] by
+/// reference, or an `Option<&str>`. Only `None` selects the client's default
+/// namespace. Use [`KubeClientExt::all_resource_claims`] for a cluster-wide query.
+pub trait NamespaceArg {
+    /// Borrows the namespace for the duration of API construction.
+    fn namespace(&self) -> Option<&str>;
+}
+
+impl NamespaceArg for &str {
+    fn namespace(&self) -> Option<&str> {
+        Some(self)
+    }
+}
+
+impl NamespaceArg for String {
+    fn namespace(&self) -> Option<&str> {
+        Some(self)
+    }
+}
+
+impl NamespaceArg for &String {
+    fn namespace(&self) -> Option<&str> {
+        Some(self)
+    }
+}
+
+impl NamespaceArg for Option<&str> {
+    fn namespace(&self) -> Option<&str> {
+        *self
+    }
+}
+
+impl NamespaceArg for &ClaimRef {
+    fn namespace(&self) -> Option<&str> {
+        (*self).into()
+    }
 }
 
 /// Typed Kubernetes API factories for [`kube::Client`].
@@ -24,31 +65,57 @@ mod sealed {
 /// }
 /// ```
 pub trait KubeClientExt: sealed::Sealed {
-    /// Selects nodes across the cluster.
-    fn nodes(&self) -> api::Api<corev1::Node>;
-
-    /// Selects Pods in one namespace.
-    fn pods(&self, namespace: &str) -> api::Api<corev1::Pod>;
-
-    /// Selects ConfigMaps in one namespace.
-    fn config_maps(&self, namespace: &str) -> api::Api<corev1::ConfigMap>;
-
-    /// Selects one namespace with a `&ClaimRef`, `&str` or `Some(namespace)`.
-    /// Pass `None` to list or watch claims across all namespaces.
-    fn resource_claims<'a>(
-        &self,
-        namespace: impl Into<Option<&'a str>>,
-    ) -> api::Api<resourcev1::ResourceClaim>
+    /// Selects a resource across the cluster. For namespaced resources,
+    /// use this handle only for listing or watching across all namespaces.
+    fn cluster_k<K>(&self) -> api::Api<K>
     where
-        Self: Sized;
+        K: kube::Resource,
+        <K as kube::Resource>::DynamicType: Default;
+
+    /// Selects one namespace. `None` uses the client's configured default namespace.
+    fn namespaced_k<K>(&self, namespace: impl NamespaceArg) -> api::Api<K>
+    where
+        K: kube::Resource<Scope = NamespaceResourceScope>,
+        <K as kube::Resource>::DynamicType: Default;
+
+    /// Selects nodes across the cluster.
+    fn nodes(&self) -> api::Api<corev1::Node> {
+        self.cluster_k()
+    }
+
+    /// Selects Pods in one namespace, using the client's default for `None`.
+    fn pods(&self, namespace: impl NamespaceArg) -> api::Api<corev1::Pod> {
+        self.namespaced_k(namespace)
+    }
+
+    /// Selects ConfigMaps in one namespace, using the client's default for `None`.
+    fn config_maps(&self, namespace: impl NamespaceArg) -> api::Api<corev1::ConfigMap> {
+        self.namespaced_k(namespace)
+    }
+
+    /// Selects ResourceClaims in one namespace using a [`NamespaceArg`].
+    /// Pass `None` for the client's default namespace or use
+    /// [`Self::all_resource_claims`] for a cluster-wide list or watch.
+    fn resource_claims(&self, namespace: impl NamespaceArg) -> api::Api<resourcev1::ResourceClaim> {
+        self.namespaced_k(namespace)
+    }
+
+    /// Lists or watches ResourceClaims across all namespaces.
+    fn all_resource_claims(&self) -> api::Api<resourcev1::ResourceClaim> {
+        self.cluster_k()
+    }
 
     /// Selects ResourceSlices across the cluster.
-    fn resource_slices(&self) -> api::Api<resourcev1::ResourceSlice>;
+    fn resource_slices(&self) -> api::Api<resourcev1::ResourceSlice> {
+        self.cluster_k()
+    }
 
     /// Selects ResourcePoolStatusRequests across the cluster.
     fn resource_pool_status_requests(
         &self,
-    ) -> api::Api<resourcev1alpha3::ResourcePoolStatusRequest>;
+    ) -> api::Api<resourcev1alpha3::ResourcePoolStatusRequest> {
+        self.cluster_k()
+    }
 }
 
 #[expect(
@@ -56,36 +123,24 @@ pub trait KubeClientExt: sealed::Sealed {
     reason = "Kubernetes API construction is centralized in this extension trait"
 )]
 impl KubeClientExt for kube::Client {
-    fn nodes(&self) -> api::Api<corev1::Node> {
-        api::Api::all(self.clone())
+    fn cluster_k<K>(&self) -> api::Api<K>
+    where
+        K: kube::Resource,
+        <K as kube::Resource>::DynamicType: Default,
+    {
+        api::Api::<K>::all(self.clone())
     }
 
-    fn pods(&self, namespace: &str) -> api::Api<corev1::Pod> {
-        api::Api::namespaced(self.clone(), namespace)
-    }
-
-    fn config_maps(&self, namespace: &str) -> api::Api<corev1::ConfigMap> {
-        api::Api::namespaced(self.clone(), namespace)
-    }
-
-    fn resource_claims<'a>(
-        &self,
-        namespace: impl Into<Option<&'a str>>,
-    ) -> api::Api<resourcev1::ResourceClaim> {
-        match namespace.into() {
-            Some(namespace) => api::Api::namespaced(self.clone(), namespace),
-            None => api::Api::all(self.clone()),
+    fn namespaced_k<K>(&self, selector: impl NamespaceArg) -> api::Api<K>
+    where
+        K: kube::Resource<Scope = NamespaceResourceScope>,
+        <K as kube::Resource>::DynamicType: Default,
+    {
+        if let Some(namespace) = selector.namespace() {
+            api::Api::<K>::namespaced(self.clone(), namespace)
+        } else {
+            api::Api::<K>::default_namespaced(self.clone())
         }
-    }
-
-    fn resource_slices(&self) -> api::Api<resourcev1::ResourceSlice> {
-        api::Api::all(self.clone())
-    }
-
-    fn resource_pool_status_requests(
-        &self,
-    ) -> api::Api<resourcev1alpha3::ResourcePoolStatusRequest> {
-        api::Api::all(self.clone())
     }
 }
 
@@ -181,12 +236,44 @@ impl TimeExt for metav1::Time {
     }
 }
 
+/// Checks optional strings without consuming them.
+pub trait OptionExt {
+    /// Returns true for a missing or empty string. Whitespace counts as content.
+    fn is_none_or_empty(&self) -> bool;
+}
+
+impl OptionExt for Option<&str> {
+    fn is_none_or_empty(&self) -> bool {
+        self.is_none_or(str::is_empty)
+    }
+}
+
+impl OptionExt for Option<String> {
+    fn is_none_or_empty(&self) -> bool {
+        self.as_deref().is_none_or_empty()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use k8s_device_plugin_test::kube_mock::mock_kube_client;
+    use k8s_device_plugin_test::kube_mock::mock_kube_client_in;
     use k8s_device_plugin_test::kube_mock::respond;
 
     use super::*;
+
+    #[test]
+    fn optional_strings_distinguish_missing_or_empty_from_present_content() {
+        for (value, expected) in [
+            (None, true),
+            (Some(""), true),
+            (Some(" "), false),
+            (Some("uid"), false),
+        ] {
+            assert_eq!(value.is_none_or_empty(), expected);
+            assert_eq!(value.map(str::to_owned).is_none_or_empty(), expected);
+        }
+    }
 
     #[tokio::test]
     async fn reads_a_named_pod_in_one_namespace() {
@@ -203,17 +290,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn config_maps_require_a_namespace() {
-        let (client, _handle) = mock_kube_client();
+    async fn namespaced_factories_use_the_configured_default_unless_overridden() {
+        let (client, _handle) = mock_kube_client_in("tenant");
         assert_eq!(
-            client.config_maps("fabric-system").resource_url(),
+            client.pods(None).resource_url(),
+            "/api/v1/namespaces/tenant/pods"
+        );
+        assert_eq!(
+            client.config_maps(None).resource_url(),
+            "/api/v1/namespaces/tenant/configmaps"
+        );
+        assert_eq!(
+            client.config_maps(Some("fabric-system")).resource_url(),
             "/api/v1/namespaces/fabric-system/configmaps"
         );
     }
 
     #[tokio::test]
-    async fn resource_claims_selects_namespace_or_all_namespaces() {
-        let (client, _handle) = mock_kube_client();
+    async fn factories_accept_borrowed_and_owned_namespace_strings() {
+        let (client, _handle) = mock_kube_client_in("tenant");
+        let namespace = String::from("workload");
+        let pods = client.pods(&namespace);
+        let maps = client.config_maps(&namespace);
+        let claims = client.resource_claims(namespace);
+
+        assert_eq!(pods.resource_url(), "/api/v1/namespaces/workload/pods");
+        assert_eq!(
+            maps.resource_url(),
+            "/api/v1/namespaces/workload/configmaps"
+        );
+        assert_eq!(
+            claims.resource_url(),
+            "/apis/resource.k8s.io/v1/namespaces/workload/resourceclaims"
+        );
+    }
+
+    #[tokio::test]
+    async fn resource_claims_use_one_namespace_unless_explicitly_cluster_wide() {
+        let (client, _handle) = mock_kube_client_in("tenant");
         let claim = ClaimRef {
             namespace: "workload".into(),
             name: "shared".into(),
@@ -221,10 +335,11 @@ mod tests {
         };
 
         assert_eq!(
-            client.resource_claims(None).resource_url(),
+            client.all_resource_claims().resource_url(),
             "/apis/resource.k8s.io/v1/resourceclaims"
         );
         for (api, namespace) in [
+            (client.resource_claims(None), "tenant"),
             (client.resource_claims("default"), "default"),
             (client.resource_claims(Some("namespace")), "namespace"),
             (client.resource_claims(&claim), "workload"),

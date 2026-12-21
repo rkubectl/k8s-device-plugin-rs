@@ -37,8 +37,13 @@ cat > "$check_dir/src/main.rs" <<'EOF'
 use k8s_openapi::api::core::v1 as corev1;
 use k8s_openapi::api::resource::v1 as resourcev1;
 
+use k8s_device_plugin::dra::NamespaceArg;
 use k8s_device_plugin::dra::ResourceClaimExt as _;
 use k8s_device_plugin_dra_controller::KubeClientExt;
+
+fn pods(client: &kube::Client, namespace: impl NamespaceArg) -> kube::Api<corev1::Pod> {
+    client.pods(namespace)
+}
 
 fn main() {
     let inventory = k8s_device_plugin::PoolInventory::new(vec![
@@ -72,9 +77,14 @@ fn main() {
     assert!(allocated.admin_access());
     let _: &[resourcev1::DeviceToleration] = allocated.tolerations();
     let (client, _handle) = k8s_device_plugin_test::kube_mock::mock_kube_client();
-    let factories: &dyn KubeClientExt = &client;
-    let _: kube::Api<corev1::Pod> = factories.pods("default");
-    let _: kube::Api<corev1::ConfigMap> = factories.config_maps("default");
+    let namespace = String::from("workload");
+    let _ = pods(&client, &namespace);
+    let _: kube::Api<corev1::ConfigMap> = client.config_maps(&namespace);
+    let _: kube::Api<resourcev1::ResourceClaim> = client.resource_claims(namespace);
+    let _: kube::Api<corev1::Pod> = client.namespaced_k(format!("tenant-{}", claim.name));
+    let _: kube::Api<corev1::ConfigMap> = client.config_maps(None);
+    let _: kube::Api<resourcev1::ResourceClaim> = client.resource_claims(None);
+    let _: kube::Api<resourcev1::ResourceClaim> = client.all_resource_claims();
     let _: kube::Api<resourcev1::ResourceClaim> =
         <kube::Client as k8s_device_plugin::dra::KubeClientExt>::resource_claims(&client, &claim);
     let _: kube::Api<resourcev1::ResourceClaim> =
@@ -117,10 +127,11 @@ for schema in v1_36 v1_37; do
                 source='let _ = std::mem::size_of::<k8s_device_plugin_dra_core::ResourceHealthReport>();'
                 ;;
             fabric)
-                dependency="k8s-device-plugin-dra-fabric = { path = $fabric_path }"
-                source='use k8s_device_plugin_dra_fabric::FabricPool;
+                dependency="k8s-device-plugin-dra-fabric = { path = $fabric_path }
+k8s-device-plugin-dra-controller = { path = $controller_path }"
+                source='use k8s_device_plugin_dra_controller::NodeOperations;
+use k8s_device_plugin_dra_fabric::FabricPool;
 use k8s_device_plugin_dra_fabric::FabricSlot;
-use k8s_device_plugin_dra_fabric::NodeOperations;
 let _ = FabricSlot::new("fabric.example.com".parse().unwrap(), "pool".parse().unwrap(),
     "device".parse().unwrap(), "default", "fabric", NodeOperations::Required).unwrap();
 let pool = FabricPool::new("fabric.example.com".parse().unwrap(), "pool".parse().unwrap(),

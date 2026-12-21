@@ -16,7 +16,8 @@ use serde_json as json;
 
 use k8s_device_plugin_dra_controller::ClusterAccess;
 use k8s_device_plugin_dra_controller::KubeClientExt as _;
-pub use k8s_device_plugin_dra_controller::NodeOperations;
+use k8s_device_plugin_dra_controller::NodeOperations;
+use k8s_device_plugin_dra_controller::OptionExt as _;
 use k8s_device_plugin_dra_controller::ResourceClaimExt as _;
 use k8s_device_plugin_dra_controller::ResourceSlicePublisher;
 use k8s_device_plugin_dra_controller::TimeExt as _;
@@ -28,8 +29,9 @@ use k8s_device_plugin_dra_core::PoolDevice;
 use k8s_device_plugin_dra_core::PoolName;
 use k8s_device_plugin_dra_core::ResourcePool;
 
-mod pool;
 pub use pool::FabricPool;
+
+mod pool;
 
 fn default<T: Default>() -> T {
     T::default()
@@ -348,12 +350,9 @@ impl FabricSlot {
             }
             let metadata = claim.metadata();
             if !self.allocated(claim)
-                || metadata.name.as_deref().is_none_or(str::is_empty)
-                || metadata.uid.as_deref().is_none_or(str::is_empty)
-                || metadata
-                    .resource_version
-                    .as_deref()
-                    .is_none_or(str::is_empty)
+                || metadata.name.is_none_or_empty()
+                || metadata.uid.is_none_or_empty()
+                || metadata.resource_version.is_none_or_empty()
             {
                 return Err(io::Error::other("invalid fabric allocation"));
             }
@@ -483,7 +482,7 @@ impl FabricSlot {
             "status": { "devices": devices }
         });
         client
-            .resource_claims(self.namespace.as_str())
+            .resource_claims(&self.namespace)
             .patch_status(
                 &claim.name_any(),
                 &api::PatchParams::apply(self.driver.as_str()),
@@ -496,7 +495,7 @@ impl FabricSlot {
 
     async fn claims(&self, client: &kube::Client) -> io::Result<Vec<resourcev1::ResourceClaim>> {
         let listed = client
-            .resource_claims(self.namespace.as_str())
+            .resource_claims(&self.namespace)
             .list(&default())
             .await
             .map_err(io::Error::other)?;

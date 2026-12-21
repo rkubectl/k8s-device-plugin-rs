@@ -4,6 +4,7 @@ allow-unwrap-in-tests = true
 disallowed-methods = [
     { path = "kube::api::Api::all", reason = "Construct typed Kubernetes APIs through KubeClientExt; direct constructors belong only in dra-controller/src/ext.rs." },
     { path = "kube::api::Api::namespaced", reason = "Use KubeClientExt so namespace selection stays centralized in dra-controller/src/ext.rs." },
+    { path = "kube::api::Api::default_namespaced", reason = "Use KubeClientExt with None for the client's default namespace." },
 ]
 
 disallowed-types = [

@@ -14,11 +14,11 @@ use serde_json as json;
 
 use k8s_device_plugin_dra_controller::ClusterAccess;
 use k8s_device_plugin_dra_controller::KubeClientExt as _;
+use k8s_device_plugin_dra_controller::NodeOperations;
 use k8s_device_plugin_dra_core::DeviceName;
 use k8s_device_plugin_dra_fabric::FabricPool;
 use k8s_device_plugin_dra_fabric::FabricSlot;
 use k8s_device_plugin_dra_fabric::FabricSnapshot;
-use k8s_device_plugin_dra_fabric::NodeOperations;
 use k8s_device_plugin_dra_fabric::State;
 
 use backend::Backend;

@@ -34,6 +34,7 @@ pub use k8s_device_plugin_dra_controller::ClaimDeviceStatusPublishOutcome;
 pub use k8s_device_plugin_dra_controller::ClaimDeviceStatusPublisher;
 pub use k8s_device_plugin_dra_controller::ClusterAccess;
 pub use k8s_device_plugin_dra_controller::KubeClientExt;
+pub use k8s_device_plugin_dra_controller::NamespaceArg;
 pub use k8s_device_plugin_dra_controller::NodeOperations;
 pub use k8s_device_plugin_dra_controller::PoolStatusClient;
 pub use k8s_device_plugin_dra_controller::PoolStatusError;

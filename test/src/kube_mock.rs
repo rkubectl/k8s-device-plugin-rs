@@ -21,9 +21,14 @@ pub type MockKubeHandle =
 /// Builds a [`kube::Client`] backed by a mock HTTP service, and the
 /// [`MockKubeHandle`] used to script its responses.
 pub fn mock_kube_client() -> (kube::Client, MockKubeHandle) {
+    mock_kube_client_in("default")
+}
+
+/// Like [`mock_kube_client`], with a caller-selected default namespace.
+pub fn mock_kube_client_in(namespace: impl Into<String>) -> (kube::Client, MockKubeHandle) {
     let (mock_service, handle) =
         tower_test::mock::pair::<http::Request<client::Body>, http::Response<client::Body>>();
-    let client = kube::Client::new(mock_service, "default");
+    let client = kube::Client::new(mock_service, namespace);
     (client, handle)
 }
 

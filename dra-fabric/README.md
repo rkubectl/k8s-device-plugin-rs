@@ -7,9 +7,9 @@ The application supplies a durable backend and, when needed, a node plugin.
 
 ```rust
 use k8s_device_plugin_dra_controller::ClusterAccess;
+use k8s_device_plugin_dra_controller::NodeOperations;
 use k8s_device_plugin_dra_fabric::FabricSlot;
 use k8s_device_plugin_dra_fabric::FabricSnapshot;
-use k8s_device_plugin_dra_fabric::NodeOperations;
 
 async fn publish(client: kube::Client) -> Result<FabricSlot, Box<dyn std::error::Error>> {
     let slot = FabricSlot::new(
@@ -52,8 +52,8 @@ capacity and a separate durable record.
 
 ```rust
 use k8s_device_plugin_dra_controller::ClusterAccess;
+use k8s_device_plugin_dra_controller::NodeOperations;
 use k8s_device_plugin_dra_fabric::FabricPool;
-use k8s_device_plugin_dra_fabric::NodeOperations;
 
 async fn publish(client: kube::Client) -> Result<FabricPool, Box<dyn std::error::Error>> {
     let pool = FabricPool::new(

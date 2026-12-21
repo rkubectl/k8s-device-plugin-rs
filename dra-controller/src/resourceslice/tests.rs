@@ -6,7 +6,6 @@ use tracing::Level;
 use k8s_device_plugin_dra_core::AttributeValue;
 use k8s_device_plugin_dra_core::DeviceTaint;
 use k8s_device_plugin_dra_core::DeviceTaintEffect;
-use k8s_device_plugin_dra_core::Quantity;
 use k8s_device_plugin_test::capture::CapturedEvents;
 use k8s_device_plugin_test::kube_mock::MockKubeHandle;
 use k8s_device_plugin_test::kube_mock::device;

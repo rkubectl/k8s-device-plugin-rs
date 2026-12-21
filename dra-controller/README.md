@@ -34,6 +34,27 @@ schema-independent allocation access and [`ClaimDeviceStatusPublisher`]
 for driver-owned status. Binding conditions must be satisfiable before
 Pod binding. Waiting for node preparation at that point deadlocks.
 
+With [`KubeClientExt`] in scope, `client.resource_claims(None)` selects
+the client's configured default namespace. Use
+`client.resource_claims("team-a")` for a specific namespace and
+`client.all_resource_claims()` to list or watch across all namespaces.
+
+All namespaced factories accept [`NamespaceArg`]. They borrow the namespace
+only while creating the API handle, so you can reuse a string or move it
+into the last call.
+
+```rust
+use k8s_device_plugin_dra_controller::KubeClientExt as _;
+
+fn select(client: &kube::Client, namespace: String) {
+    let pods = client.pods(&namespace);
+    let maps = client.config_maps(&namespace);
+    let claims = client.resource_claims(namespace);
+    assert_eq!(pods.namespace(), claims.namespace());
+    assert_eq!(maps.namespace(), claims.namespace());
+}
+```
+
 ## Optional kubelet operations
 
 Cluster publishers default to [`NodeOperations::Required`]. Opt in with

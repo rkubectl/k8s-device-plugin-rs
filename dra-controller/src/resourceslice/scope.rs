@@ -102,12 +102,7 @@ impl PublicationScope {
             Self::Cluster { .. } => {
                 // Keep the listed writer marker, UID and version, including on dry runs.
                 // Never turn a malformed list result into an unconditional update.
-                if metadata
-                    .resource_version
-                    .as_deref()
-                    .is_none_or(str::is_empty)
-                    || metadata.uid.as_deref().is_none_or(str::is_empty)
-                {
+                if metadata.resource_version.is_none_or_empty() || metadata.uid.is_none_or_empty() {
                     return Err(invalid_pool_error(
                         &slice.spec.pool.name,
                         "cannot replace a slice without UID and resourceVersion",

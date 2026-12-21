@@ -199,15 +199,21 @@ backoff. A cycle without retryable failures resets the delay.
 
 With `KubeClientExt` in scope, `client.resource_claims(&claim_ref)`,
 `client.resource_claims("default")` and `client.resource_claims(Some(namespace))`
-return a namespaced API handle. Use `client.resource_claims(None)` for
-cross-namespace lists or watches with the corresponding cluster-wide RBAC.
-Passing a claim reference selects only its namespace. The resolver checks
-the claim UID separately.
+return a namespaced API handle. Passing a claim reference selects only its
+namespace. The resolver checks the claim UID separately.
 
-`KubeClientExt` is now sealed. If you previously implemented it on a
-wrapper, call the factories on the wrapped `kube::Client` instead.
-The generic `resource_claims` method requires a concrete receiver.
-The other factories also work through `&dyn KubeClientExt`.
+`client.resource_claims(None)` now selects the client's configured default
+namespace, just like `client.pods(None)` and `client.config_maps(None)`.
+For lists or watches across all namespaces, switch to
+`client.all_resource_claims()` and grant the corresponding cluster-wide RBAC.
+All namespaced factories accept `impl NamespaceArg`. Pass `&namespace` to
+reuse a `String`, or pass it by value when you no longer need it.
+For an `Option<String>`, pass `namespace.as_deref()`.
+
+`KubeClientExt` is sealed and its generic factories require a concrete
+receiver. Use `&kube::Client` in place of `&dyn KubeClientExt`. If you
+previously implemented the trait on a wrapper, call the factories on the
+wrapped client.
 
 `ClaimResolver::new(client, driver_name)` exposes only that driver's allocations
 to the preparer. Allocation request references retain `/subrequest` suffixes;

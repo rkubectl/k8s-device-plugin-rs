@@ -121,10 +121,11 @@ the future phases.
   `dra::registration`, and `v1beta1`. Reuse parent imports in child modules.
   Trait-only imports such as `use dra::v1::DraPlugin as _;` remain appropriate.
 - Construct Kubernetes APIs exclusively through the sealed `KubeClientExt`.
-  Declare each factory on the trait and implement it on `kube::Client`,
-  preserving its cluster or namespace scope. Direct `Api::all` and
-  `Api::namespaced` calls belong only in that implementation. Clippy
-  enforces this boundary across runtime code, tests, and examples.
+  Use `cluster_k` or `namespaced_k` for typed factories. `None` selects the
+  client's default namespace. Use `all_resource_claims()` for cluster-wide
+  claim lists and watches. Direct `Api::all`, `Api::namespaced` and
+  `Api::default_namespaced` calls belong only in the implementation on
+  `kube::Client`. Clippy enforces this across runtime code, tests and examples.
 - Use `kube::ResourceExt` for Kubernetes metadata when its semantics match.
   Use `k8s_openapi::Metadata` accessors to borrow exact optional fields or
   mutate them. Preserve missing fields when validating identity or wire data.

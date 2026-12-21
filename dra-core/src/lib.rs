@@ -6,6 +6,9 @@ use async_trait::async_trait;
 
 use k8s_device_plugin_core::Health;
 
+pub use k8s_quantity::Quantity;
+pub use k8s_quantity::QuantityParseError;
+
 pub use dra::AllocatedDevice;
 pub use dra::AllocatedDeviceError;
 pub use dra::AttributeValue;
@@ -24,8 +27,6 @@ pub use dra::PoolInventory;
 pub use dra::PrepareError;
 pub use dra::PreparedDevice;
 pub use dra::PreparedDeviceWithMetadata;
-pub use dra::Quantity;
-pub use dra::QuantityParseError;
 pub use dra::ResolvedClaim;
 pub use dra::ResourceHealthError;
 pub use dra::ResourceHealthReport;

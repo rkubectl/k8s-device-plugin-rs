@@ -6,15 +6,17 @@ use kube::Resource as _;
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 
-use super::*;
 use counters::MAX_COUNTER_SETS_PER_SLICE;
 use counters::consumptions_to_wire;
 use counters::counter_sets_to_wire;
 use counters::validate_counter_references;
-pub use scope::ClusterAccess;
-pub use scope::NodeOperations;
 use scope::PublicationScope;
 use stored::DroppedFields;
+
+use super::*;
+
+pub use scope::ClusterAccess;
+pub use scope::NodeOperations;
 
 mod counters;
 mod scope;
@@ -860,7 +862,7 @@ fn retry_delay(base: Duration, max: Duration, failed_attempts: u32) -> Duration 
 }
 
 fn canonicalize_quantity(value: &mut apiresource::Quantity) {
-    if let Ok(quantity) = k8s_quantity::Quantity::try_from(&*value) {
+    if let Ok(quantity) = Quantity::try_from(&*value) {
         value.0 = quantity.canonical_decimal();
     }
 }

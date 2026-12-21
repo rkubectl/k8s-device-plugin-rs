@@ -219,6 +219,7 @@ impl fmt::Debug for ClaimDeviceStatusPublisher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClaimDeviceStatusPublisher")
             .field("driver_name", &self.driver_name)
+            .field("field_manager", &self.field_manager)
             .finish_non_exhaustive()
     }
 }
