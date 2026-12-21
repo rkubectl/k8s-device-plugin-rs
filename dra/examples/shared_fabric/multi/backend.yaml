@@ -1,0 +1,18 @@
+# Create once in a fresh namespace. Never reset a live record.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fabric-slot-0
+  namespace: fabric-system
+data:
+  slot.json: |
+    {"version":1,"driver":"fabric.example.com","pool":"island-a","device":"slot-0","counter":0,"state":"Idle"}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fabric-slot-1
+  namespace: fabric-system
+data:
+  slot.json: |
+    {"version":1,"driver":"fabric.example.com","pool":"island-a","device":"slot-1","counter":0,"state":"Idle"}

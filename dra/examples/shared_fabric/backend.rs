@@ -9,8 +9,29 @@ use k8s_device_plugin_dra_fabric::Owner;
 use super::*;
 
 const SYSTEM: &str = "fabric-system";
-const NAME: &str = "fabric-slot";
 const KEY: &str = "slot.json";
+const BACKEND_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy)]
+pub(super) struct Binding {
+    pub device: &'static str,
+    pub name: &'static str,
+}
+
+pub(super) const SINGLE: Binding = Binding {
+    device: SLOT,
+    name: "fabric-slot",
+};
+pub(super) const PAIR: [Binding; 2] = [
+    Binding {
+        device: SLOT,
+        name: "fabric-slot-0",
+    },
+    Binding {
+        device: "slot-1",
+        name: "fabric-slot-1",
+    },
+];
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,6 +45,7 @@ struct Record {
 }
 
 pub(super) struct Backend<'a> {
+    binding: Binding,
     client: &'a kube::Client,
     map: corev1::ConfigMap,
     record: Record,
@@ -31,9 +53,13 @@ pub(super) struct Backend<'a> {
 }
 
 impl<'a> Backend<'a> {
-    pub(super) fn from_map(client: &'a kube::Client, map: corev1::ConfigMap) -> io::Result<Self> {
+    pub(super) fn from_map(
+        client: &'a kube::Client,
+        binding: Binding,
+        map: corev1::ConfigMap,
+    ) -> io::Result<Self> {
         let invalid = || io::Error::other("invalid fabric backend");
-        if map.metadata.name.as_deref() != Some(NAME)
+        if map.metadata.name.as_deref() != Some(binding.name)
             || map.metadata.namespace.as_deref() != Some(SYSTEM)
             || map.metadata.deletion_timestamp.is_some()
             || map
@@ -53,7 +79,7 @@ impl<'a> Backend<'a> {
         if record.version != 1
             || record.driver != DRIVER
             || record.pool != POOL
-            || record.device != SLOT
+            || record.device != binding.device
             || (record.state != State::Idle && record.counter == 0)
         {
             return Err(invalid());
@@ -67,6 +93,7 @@ impl<'a> Backend<'a> {
             .ok_or_else(invalid)?;
         let epoch = format!("{uid}:{}", record.counter);
         Ok(Self {
+            binding,
             client,
             map,
             record,
@@ -74,13 +101,19 @@ impl<'a> Backend<'a> {
         })
     }
 
-    pub(super) async fn read(client: &'a kube::Client) -> io::Result<Self> {
-        let map = client
-            .config_maps(SYSTEM)
-            .get(NAME)
-            .await
-            .map_err(io::Error::other)?;
-        Self::from_map(client, map)
+    pub(super) async fn read(client: &'a kube::Client, binding: Binding) -> io::Result<Self> {
+        let map = tokio::time::timeout(
+            BACKEND_TIMEOUT,
+            client.config_maps(SYSTEM).get(binding.name),
+        )
+        .await
+        .map_err(io::Error::other)?
+        .map_err(io::Error::other)?;
+        Self::from_map(client, binding, map)
+    }
+
+    pub(super) fn uid(&self) -> Option<&str> {
+        self.map.metadata.uid.as_deref()
     }
 
     // Consume the observed snapshot so the same decision cannot be issued
@@ -92,13 +125,16 @@ impl<'a> Backend<'a> {
             .data
             .get_or_insert_default()
             .insert(KEY.into(), data);
-        let stored = self
-            .client
-            .config_maps(SYSTEM)
-            .replace(NAME, &default(), &self.map)
-            .await
-            .map_err(io::Error::other)?;
-        let stored = Self::from_map(self.client, stored)?;
+        let stored = tokio::time::timeout(
+            BACKEND_TIMEOUT,
+            self.client
+                .config_maps(SYSTEM)
+                .replace(self.binding.name, &default(), &self.map),
+        )
+        .await
+        .map_err(io::Error::other)?
+        .map_err(io::Error::other)?;
+        let stored = Self::from_map(self.client, self.binding, stored)?;
         if stored.map.metadata.uid != self.map.metadata.uid || stored.record != self.record {
             return Err(io::Error::other("backend write did not persist"));
         }

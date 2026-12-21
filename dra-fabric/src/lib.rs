@@ -27,6 +27,9 @@ use k8s_device_plugin_dra_core::PoolDevice;
 use k8s_device_plugin_dra_core::PoolName;
 use k8s_device_plugin_dra_core::ResourcePool;
 
+mod pool;
+pub use pool::FabricPool;
+
 fn default<T: Default>() -> T {
     T::default()
 }
@@ -148,27 +151,35 @@ enum Marker {
     Ready,
 }
 
-struct Inventory(Option<FabricSlot>);
+struct Inventory(Vec<FabricSlot>);
 
 #[async_trait]
 impl ResourcePool for Inventory {
     async fn devices(&self) -> BTreeMap<PoolName, Vec<PoolDevice>> {
-        let Some(slot) = &self.0 else {
+        let Some(slot) = self.0.first() else {
             return BTreeMap::new();
         };
         BTreeMap::from([(
             slot.pool.clone(),
-            vec![PoolDevice::new(slot.device.clone())],
+            self.0
+                .iter()
+                .map(|s| PoolDevice::new(s.device.clone()))
+                .collect(),
         )])
     }
 
     async fn inventory(&self) -> BTreeMap<PoolName, Vec<InventoryDevice>> {
-        let Some(slot) = &self.0 else {
+        let Some(slot) = self.0.first() else {
             return BTreeMap::new();
         };
-        let device =
-            InventoryDevice::new(PoolDevice::new(slot.device.clone())).with_binding(slot.binding());
-        BTreeMap::from([(slot.pool.clone(), vec![device])])
+        let devices = self
+            .0
+            .iter()
+            .map(|s| {
+                InventoryDevice::new(PoolDevice::new(s.device.clone())).with_binding(s.binding())
+            })
+            .collect();
+        BTreeMap::from([(slot.pool.clone(), devices)])
     }
 }
 
@@ -184,14 +195,7 @@ impl FabricSlot {
         writer: impl Into<String>,
         access: ClusterAccess,
     ) -> kube::Result<ResourceSlicePublisher> {
-        ResourceSlicePublisher::for_cluster(
-            client,
-            self.driver.clone(),
-            writer,
-            access,
-            Inventory(Some(self.clone())),
-        )?
-        .with_node_operations(self.operations)
+        FabricPool::from(self.clone()).publisher(client, writer, access)
     }
 
     /// Withdraw this writer's entire inventory after stopping publication,
@@ -208,13 +212,21 @@ impl FabricSlot {
         if backend.state() != &State::Idle {
             return Err(io::Error::other("fabric is no longer idle"));
         }
+        self.withdraw_inventory(client, writer).await
+    }
+
+    async fn withdraw_inventory(
+        &self,
+        client: kube::Client,
+        writer: impl Into<String>,
+    ) -> io::Result<()> {
         self.ensure_drained(&client).await?;
         ResourceSlicePublisher::for_cluster(
             client,
             self.driver.clone(),
             writer,
             ClusterAccess::AllNodes,
-            Inventory(None),
+            Inventory(Vec::new()),
         )
         .map_err(io::Error::other)?
         .publish_once()
@@ -510,12 +522,27 @@ impl FabricSlot {
         client: &kube::Client,
         backend: impl FabricSnapshot,
     ) -> io::Result<()> {
+        self.validate_snapshot(&backend)?;
+        let items = self.claims(client).await?;
+        self.transition(client, backend, &items, true).await
+    }
+
+    fn validate_snapshot(&self, backend: &impl FabricSnapshot) -> io::Result<()> {
         backend.state().validate(&self.namespace)?;
         if backend.state() != &State::Idle && backend.epoch().is_empty() {
             return Err(io::Error::other("missing fabric epoch"));
         }
-        let items = self.claims(client).await?;
-        let Some(claim) = self.holder(&items)? else {
+        Ok(())
+    }
+
+    async fn transition(
+        &self,
+        client: &kube::Client,
+        backend: impl FabricSnapshot,
+        items: &[resourcev1::ResourceClaim],
+        can_activate: bool,
+    ) -> io::Result<()> {
+        let Some(claim) = self.holder(items)? else {
             return backend.release().await;
         };
         if claim.metadata.deletion_timestamp.is_some() {
@@ -534,7 +561,10 @@ impl FabricSlot {
                     self.report(client, claim, backend.epoch(), false).await
                 }
                 Marker::Absent => backend.release().await,
-                Marker::Pending => backend.activate().await,
+                Marker::Pending if can_activate => backend.activate().await,
+                Marker::Pending => Err(io::Error::other(
+                    "cannot confirm exclusive fabric ownership",
+                )),
                 Marker::Ready => Err(io::Error::other("ready before activation")),
             },
             State::Active(owner) if owner.matches(claim) => match marker {

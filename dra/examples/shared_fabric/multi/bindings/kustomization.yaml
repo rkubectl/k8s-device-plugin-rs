@@ -1,0 +1,17 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - target:
+      kind: Deployment|DaemonSet
+      name: controller|node
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --multi
+  - target:
+      kind: Role
+      name: manage-slot|read-slot
+    patch: |-
+      - op: replace
+        path: /rules/0/resourceNames
+        value: [fabric-slot-0, fabric-slot-1]

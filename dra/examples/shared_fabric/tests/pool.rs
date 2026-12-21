@@ -1,0 +1,606 @@
+use super::*;
+
+const SECOND: &str = "slot-1";
+
+fn pair(names: [&str; 2], operations: NodeOperations) -> FabricPool {
+    FabricPool::new(
+        DRIVER.parse().unwrap(),
+        POOL.parse().unwrap(),
+        names.map(|name| name.parse().unwrap()),
+        NAMESPACE,
+        "fabric",
+        operations,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn one_pool_is_stable_across_reordered_publication() {
+    let (client, mut handle) = mock_kube_client();
+    let run = async {
+        for names in [[SECOND, SLOT], [SLOT, SECOND]] {
+            publisher(
+                client.clone(),
+                &pair(names, NodeOperations::Required),
+                WRITER,
+            )
+            .unwrap()
+            .publish_once()
+            .await
+            .unwrap();
+        }
+        drop(client);
+    };
+    let api = async {
+        respond(
+            &mut handle,
+            200,
+            &k8s_openapi::List::<resourcev1::ResourceSlice>::default(),
+        )
+        .await;
+        let (request, send) = handle.next_request().await.unwrap();
+        assert_eq!(request.method(), http::Method::POST);
+        let mut slice = body(request).await;
+        let spec = &slice["spec"];
+        assert_eq!(spec["pool"]["name"], POOL);
+        assert_eq!(spec["pool"]["resourceSliceCount"], 1);
+        assert_eq!(
+            spec["nodeSelector"]["nodeSelectorTerms"][0]["matchExpressions"][0]["values"],
+            json::json!(["a"])
+        );
+        assert_eq!(
+            spec["devices"],
+            json::json!([{
+                "name": SLOT, "bindingConditions": [READY], "bindingFailureConditions": [FAILED]
+            }, {
+                "name": SECOND, "bindingConditions": [READY], "bindingFailureConditions": [FAILED]
+            }])
+        );
+        slice["metadata"]["uid"] = "slice".into();
+        slice["metadata"]["resourceVersion"] = "42".into();
+        send.send_response(http::Response::new(kube::client::Body::from(
+            json::to_vec(&slice).unwrap(),
+        )));
+        let listed = respond(&mut handle, 200, &json::json!({"items":[slice]})).await;
+        assert_eq!(listed.method(), http::Method::GET);
+        assert!(handle.next_request().await.is_none());
+    };
+    tokio::join!(run, api);
+}
+
+#[tokio::test]
+async fn skip_policy_must_survive_the_pool_probe() {
+    let (client, mut handle) = mock_kube_client();
+    let run = async {
+        let pool = pair([SLOT, SECOND], NodeOperations::SkipAll);
+        let publication = publisher(client, &pool, WRITER)?;
+        publication.publish_once().await.map_err(io::Error::other)
+    };
+    let api = async {
+        k8s_openapi::k8s_if_ge_1_37! {
+            respond(&mut handle, 200, &k8s_openapi::List::<resourcev1::ResourceSlice>::default()).await;
+            let (request, send) = handle.next_request().await.unwrap();
+            assert!(request.uri().query().unwrap().contains("dryRun=All"));
+            let mut slice = body(request).await;
+            assert_eq!(slice["spec"]["devices"].as_array().unwrap().len(), 2);
+            assert_eq!(slice["spec"].as_object_mut().unwrap().remove("skipNodeOperations"), Some(json::json!(["*"])));
+            send.send_response(http::Response::new(kube::client::Body::from(json::to_vec(&slice).unwrap())));
+        }
+        assert!(handle.next_request().await.is_none());
+    };
+    let (result, _) = tokio::join!(run, api);
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("skipNodeOperations")
+    );
+}
+
+fn record(index: usize, counter: u64, state: json::Value) -> corev1::ConfigMap {
+    let binding = PAIR[index];
+    let mut map = slot(counter, state);
+    map.metadata.name = Some(binding.name.into());
+    map.metadata.uid = Some(format!("backend-{index}"));
+    let data = map.data.as_mut().unwrap().get_mut("slot.json").unwrap();
+    let mut value = json::from_str::<json::Value>(data).unwrap();
+    value["device"] = binding.device.into();
+    *data = value.to_string();
+    map
+}
+
+fn idle(index: usize) -> corev1::ConfigMap {
+    record(index, 0, json::json!("Idle"))
+}
+
+fn claim(index: usize, name: &str) -> resourcev1::ResourceClaim {
+    let mut claim = allocation(name);
+    claim.metadata.name = Some(name.into());
+    claim.allocation_results_mut().unwrap()[0].device = PAIR[index].device.into();
+    claim
+}
+
+fn owned(index: usize, name: &str, pending: bool) -> corev1::ConfigMap {
+    let owner = json::json!({"namespace":NAMESPACE, "name":name, "uid":name});
+    let state = if pending {
+        json::json!({"Pending":{"owner":owner,"revision":"23"}})
+    } else {
+        json::json!({"Active": owner})
+    };
+    record(index, 1, state)
+}
+
+async fn marked(index: usize, name: &str, ready: bool) -> resourcev1::ResourceClaim {
+    let mut object = provision(allocation(name)).await;
+    object.metadata.name = Some(name.into());
+    object.allocation_results_mut().unwrap()[0].device = PAIR[index].device.into();
+    let status = &mut object.status.as_mut().unwrap().devices.as_mut().unwrap()[0];
+    status.device = PAIR[index].device.into();
+    status.data.as_mut().unwrap().0["allocationEpoch"] = format!("backend-{index}:1").into();
+    if !ready {
+        status.conditions.as_mut().unwrap()[0].status = "False".into();
+    }
+    object
+}
+
+fn map_path(index: usize) -> String {
+    format!("{BACKEND}-{index}")
+}
+
+async fn reads(handle: &mut kube_mock::MockKubeHandle, maps: &[corev1::ConfigMap; 2]) {
+    for (i, map) in maps.iter().enumerate() {
+        let get = respond(handle, 200, map).await;
+        assert_eq!(get.method(), http::Method::GET);
+        assert_eq!(get.uri().path(), map_path(i));
+    }
+}
+
+// The script must see exactly these writes, in addition to both fresh reads
+// followed by one complete claim list. Each pass starts a new controller.
+async fn pass(
+    maps: [corev1::ConfigMap; 2],
+    claims: Vec<resourcev1::ResourceClaim>,
+    writes: &[(usize, &str, u16)],
+) -> io::Result<()> {
+    let (client, mut handle) = mock_kube_client();
+    let run = async move {
+        Layout::new(true, NodeOperations::Required)?
+            .reconcile(&client)
+            .await
+    };
+    let api = async move {
+        reads(&mut handle, &maps).await;
+        list(&mut handle, claims).await;
+        for &(index, expected, code) in writes {
+            let (request, send) = handle.next_request().await.unwrap();
+            assert_eq!(request.uri().path(), map_path(index));
+            assert_eq!(request.method(), http::Method::PUT);
+            let value = body(request).await;
+            assert_eq!(value["metadata"]["uid"], format!("backend-{index}"));
+            assert_eq!(value["metadata"]["resourceVersion"], "store-rv");
+            let data = json::from_str::<json::Value>(value["data"]["slot.json"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(data["device"], PAIR[index].device);
+            if expected == "Idle" {
+                assert_eq!(data["state"], "Idle");
+            } else {
+                assert!(data["state"][expected].is_object());
+            }
+            let bytes = if code == 200 {
+                json::to_vec(&value).unwrap()
+            } else {
+                json::to_vec(&kube::core::Status::failure("injected", "Conflict").with_code(code))
+                    .unwrap()
+            };
+            send.send_response(
+                http::Response::builder()
+                    .status(code)
+                    .body(kube::client::Body::from(bytes))
+                    .unwrap(),
+            );
+        }
+        assert!(handle.next_request().await.is_none());
+    };
+    tokio::time::timeout(Duration::from_secs(4), async { tokio::join!(run, api).0 })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn pool_pass_classifies_occupancy_before_changing_slots() {
+    let mut unrelated = claim(0, "other");
+    unrelated.allocation_results_mut().unwrap()[0].driver = "other.example".into();
+    pass(
+        [idle(0), idle(1)],
+        vec![claim(0, "a"), claim(1, "b"), unrelated],
+        &[(0, "Pending", 200), (1, "Pending", 200)],
+    )
+    .await
+    .unwrap();
+
+    let mut terminating = claim(0, "a");
+    terminating.metadata.deletion_timestamp = Some(metav1::Time::now());
+    pass(
+        [owned(0, "a", false), idle(1)],
+        vec![terminating, claim(1, "b")],
+        &[(1, "Pending", 200)],
+    )
+    .await
+    .unwrap();
+
+    let conflict = pass(
+        [idle(0), idle(1)],
+        vec![claim(0, "a"), claim(0, "other"), claim(1, "b")],
+        &[(1, "Pending", 200)],
+    )
+    .await
+    .unwrap_err();
+    assert!(conflict.to_string().contains("conflicting"));
+    let mut malformed = claim(0, "a");
+    malformed.allocation_results_mut().unwrap()[0]
+        .device
+        .clear();
+    assert!(
+        pass(
+            [owned(0, "a", false), owned(1, "b", false)],
+            vec![malformed],
+            &[]
+        )
+        .await
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn no_slot_changes_on_incomplete_claim_list() {
+    let (client, mut handle) = mock_kube_client();
+    let api = async move {
+        reads(&mut handle, &[owned(0, "a", false), owned(1, "b", false)]).await;
+        let mut page = k8s_openapi::List::<resourcev1::ResourceClaim>::default();
+        page.metadata.continue_ = Some("next".into());
+        respond(&mut handle, 200, &page).await;
+        assert!(handle.next_request().await.is_none());
+    };
+    let run = async move {
+        Layout::new(true, NodeOperations::Required)?
+            .reconcile(&client)
+            .await
+    };
+    assert!(
+        tokio::join!(run, api)
+            .0
+            .unwrap_err()
+            .to_string()
+            .contains("partial")
+    );
+}
+
+#[tokio::test]
+async fn failed_activation_and_lost_response_do_not_reset_a_peer() {
+    let a = marked(0, "a", false).await;
+    let b = marked(1, "b", false).await;
+    pass(
+        [owned(0, "a", true), owned(1, "b", true)],
+        vec![a.clone(), b],
+        &[(0, "Active", 409), (1, "Active", 200)],
+    )
+    .await
+    .unwrap_err();
+    let ready = marked(1, "b", true).await;
+    // A's retry committed, but the response was lost. B receives no writes.
+    pass(
+        [owned(0, "a", true), owned(1, "b", false)],
+        vec![a.clone(), ready.clone()],
+        &[(0, "Active", 500)],
+    )
+    .await
+    .unwrap_err();
+    let (client, mut handle) = mock_kube_client();
+    let run = async move {
+        Layout::new(true, NodeOperations::Required)?
+            .reconcile(&client)
+            .await
+    };
+    let api = async move {
+        reads(&mut handle, &[owned(0, "a", false), owned(1, "b", false)]).await;
+        list(&mut handle, vec![a.clone(), ready]).await;
+        let patch = respond(&mut handle, 200, &a).await;
+        assert_eq!(patch.method(), http::Method::PATCH);
+        assert!(patch.uri().path().ends_with("/resourceclaims/a/status"));
+        let value = body(patch).await;
+        assert_eq!(
+            value["metadata"]["resourceVersion"],
+            a.resource_version().unwrap()
+        );
+        assert_eq!(
+            value["status"]["devices"][0]["conditions"][0]["status"],
+            "True"
+        );
+        assert!(handle.next_request().await.is_none());
+    };
+    tokio::join!(run, api).0.unwrap();
+}
+
+#[tokio::test]
+async fn transfer_requires_a_fresh_observation_after_release_in_either_order() {
+    for old in [0, 1] {
+        let new = 1 - old;
+        let current = marked(new, "a", false).await;
+        let maps = || std::array::from_fn(|i| owned(i, "a", i == new));
+        for code in [409, 200] {
+            let error = pass(maps(), vec![current.clone()], &[(old, "Idle", code)])
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("exclusive fabric ownership"));
+        }
+        let mut records = maps();
+        records[old] = idle(old);
+        pass(records, vec![current], &[(new, "Active", 200)])
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_record_prevents_unsafe_activation_and_still_checks_the_peer() {
+    let b = marked(1, "b", false).await;
+    let (client, mut handle) = mock_kube_client();
+    let api = async move {
+        let (_, pending) = handle.next_request().await.unwrap();
+        let get = respond(&mut handle, 200, &owned(1, "b", true)).await;
+        assert_eq!(get.uri().path(), map_path(1));
+        list(&mut handle, vec![b]).await;
+        drop(pending);
+        assert!(handle.next_request().await.is_none());
+    };
+    let run = async move {
+        Layout::new(true, NodeOperations::Required)?
+            .reconcile(&client)
+            .await
+    };
+    let err = tokio::join!(run, api).0.unwrap_err().to_string();
+    assert!(err.contains(SLOT) && err.contains(SECOND), "{err}");
+}
+
+#[tokio::test]
+async fn retirement_requires_the_exact_idle_backend_set() {
+    let alias = Binding {
+        device: SECOND,
+        name: PAIR[0].name,
+    };
+    assert!(Layout::configured(&[PAIR[0], alias], WRITER, NodeOperations::Required).is_err());
+    let (client, mut handle) = mock_kube_client();
+    let mut swapped = idle(1);
+    assert!(Backend::from_map(&client, PAIR[0], swapped.clone()).is_err());
+    swapped.metadata.name = Some(PAIR[0].name.into());
+    assert!(Backend::from_map(&client, PAIR[0], swapped).is_err());
+
+    let pool = pair([SLOT, SECOND], NodeOperations::Required);
+    let mut records = BTreeMap::from([(
+        SLOT.parse().unwrap(),
+        Backend::from_map(&client, PAIR[0], idle(0)).unwrap(),
+    )]);
+    assert!(
+        pool.withdraw(client.clone(), WRITER, &records)
+            .await
+            .is_err()
+    );
+    let busy = Backend::from_map(&client, PAIR[1], owned(1, "b", false)).unwrap();
+    records.insert("unknown".parse().unwrap(), busy);
+    assert!(
+        pool.withdraw(client.clone(), WRITER, &records)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("do not match")
+    );
+    let busy = records.remove("unknown").unwrap();
+    records.insert(SECOND.parse().unwrap(), busy);
+    assert!(
+        pool.withdraw(client.clone(), WRITER, &records)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("no longer idle")
+    );
+    drop(records);
+    drop(client);
+    assert!(handle.next_request().await.is_none());
+}
+
+#[tokio::test]
+async fn incomplete_drain_stale_release_or_replacement_keeps_inventory() {
+    for failure in ["claim", "conflict", "replacement", "late claim"] {
+        let (client, mut handle) = mock_kube_client();
+        let script = async move {
+            let mut maps = [idle(0), owned(1, "b", false)];
+            reads(&mut handle, &maps).await;
+            if failure == "claim" {
+                list(&mut handle, vec![claim(1, "b")]).await;
+            } else {
+                list(&mut handle, vec![]).await;
+                if failure == "conflict" {
+                    let conflict = kube::core::Status::failure("stale", "Conflict").with_code(409);
+                    let put = respond(&mut handle, 409, &conflict).await;
+                    assert_eq!(put.method(), http::Method::PUT);
+                    assert_eq!(put.uri().path(), map_path(1));
+                    assert_eq!(body(put).await["metadata"]["resourceVersion"], "store-rv");
+                } else {
+                    maps[1] = record(1, 1, json::json!("Idle"));
+                    let put = respond(&mut handle, 200, &maps[1]).await;
+                    assert_eq!(put.method(), http::Method::PUT);
+                    if failure == "replacement" {
+                        maps[0].metadata.uid = Some("replacement".into());
+                    }
+                    reads(&mut handle, &maps).await;
+                    if failure == "late claim" {
+                        list(&mut handle, vec![claim(0, "a")]).await;
+                    }
+                }
+            }
+            assert!(handle.next_request().await.is_none());
+        };
+        assert!(tokio::join!(withdraw(client, true), script).0.is_err());
+    }
+}
+
+#[tokio::test]
+async fn idle_pool_withdrawal_preserves_foreign_inventory() {
+    let (client, mut handle) = mock_kube_client();
+    let script = async move {
+        for _ in 0..2 {
+            reads(&mut handle, &[idle(0), idle(1)]).await;
+            list(&mut handle, vec![]).await;
+        }
+        let slice = |name: &str| {
+            let mut slice = resourcev1::ResourceSlice::default();
+            slice.spec.driver = DRIVER.into();
+            slice.spec.pool.name = POOL.into();
+            slice.metadata.name = Some(name.into());
+            slice.metadata.uid = Some(name.into());
+            slice.metadata.resource_version = Some("8".into());
+            slice
+                .annotations_mut()
+                .insert("k8s-device-plugin.rs/publisher-id".into(), name.into());
+            slice
+        };
+        let slices = k8s_openapi::List {
+            items: vec![slice("foreign"), slice("fabric-multi")],
+            ..default()
+        };
+        let get = respond(&mut handle, 200, &slices).await;
+        assert!(get.uri().path().ends_with("/resourceslices"));
+        let delete = respond(&mut handle, 200, &slices.items[1]).await;
+        assert_eq!(delete.method(), http::Method::DELETE);
+        assert!(
+            delete
+                .uri()
+                .path()
+                .ends_with("/resourceslices/fabric-multi")
+        );
+        assert!(handle.next_request().await.is_none());
+    };
+    tokio::join!(withdraw(client, true), script).0.unwrap();
+}
+
+fn named(name: &str) -> dra::v1::Claim {
+    dra::v1::Claim {
+        name: name.into(),
+        ..reference(name)
+    }
+}
+
+#[tokio::test]
+async fn worker_batch_isolates_stale_epochs_and_cleanup() {
+    let root = Utf8TempDir::new().unwrap();
+    let root = root.path();
+    let claims = [marked(0, "a", true).await, marked(1, "b", true).await];
+    for stale in [true, false] {
+        let (service, mut handle) = worker_for(root, true);
+        let script = async {
+            // Resolve the batch, then recheck each allocation around its backend read.
+            for claim in &claims {
+                let get = respond(&mut handle, 200, claim).await;
+                assert!(
+                    get.uri()
+                        .path()
+                        .ends_with(&format!("/resourceclaims/{}", claim.name_any()))
+                );
+            }
+            for (i, claim) in claims.iter().enumerate() {
+                respond(&mut handle, 200, claim).await;
+                let mut map = owned(i, &claim.name_any(), false);
+                if stale && i == 0 {
+                    map.metadata.uid = Some("later".into());
+                }
+                let get = respond(&mut handle, 200, &map).await;
+                assert_eq!(get.uri().path(), map_path(i));
+                if !stale || i == 1 {
+                    respond(&mut handle, 200, claim).await;
+                }
+            }
+            drop(handle);
+        };
+        let request = tonic::Request::new(dra::v1::NodePrepareResourcesRequest {
+            claims: vec![named("a"), named("b")],
+        });
+        let results = tokio::join!(script, service.node_prepare_resources(request))
+            .1
+            .unwrap()
+            .into_inner()
+            .claims;
+        for (index, uid) in ["a", "b"].into_iter().enumerate() {
+            let response = &results[uid];
+            if index == 0 && stale {
+                assert!(!response.error.is_empty() && response.devices.is_empty());
+                assert!(!root.join("dra-device-metadata/a").exists());
+                assert!(
+                    !root
+                        .join("cdi/fabric.example.com_metadata_a_fabric.json")
+                        .exists()
+                );
+                continue;
+            }
+            assert!(response.error.is_empty(), "{}", response.error);
+            assert!(
+                response
+                    .devices
+                    .iter()
+                    .any(|d| d.cdi_device_ids == [format!("{DRIVER}/metadata={uid}_fabric")])
+            );
+            let metadata = assert_attached(root, uid);
+            assert_eq!(metadata["metadata"]["name"], uid);
+            assert_eq!(
+                metadata["requests"][0]["devices"][0]["name"],
+                PAIR[index].device
+            );
+        }
+    }
+    let (service, handle) = worker_for(root, true);
+    drop(handle);
+    let request = tonic::Request::new(dra::v1::NodeUnprepareResourcesRequest {
+        claims: vec![named("a")],
+    });
+    let result = service
+        .node_unprepare_resources(request)
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(result.claims["a"].error.is_empty());
+    assert!(!root.join("dra-device-metadata/a").exists());
+    assert!(
+        !root
+            .join("cdi/fabric.example.com_metadata_a_fabric.json")
+            .exists()
+    );
+    assert_attached(root, "b");
+}
+
+k8s_openapi::k8s_if_ge_1_37! {
+    #[tokio::test]
+    async fn each_controller_only_result_needs_wildcard_skip() {
+        let mut a = marked(0,"a",true).await;
+        let mut b = marked(1,"b",true).await;
+        b.allocation_results_mut().unwrap()[0].skip_node_operations = Some(vec!["*".into()]);
+        for valid in [false,true] {
+            if valid {
+                a.allocation_results_mut().unwrap()[0].skip_node_operations = Some(vec!["*".into()]);
+            }
+            let (client,mut handle) = mock_kube_client();
+            let run = async move {
+                Layout::new(true, NodeOperations::SkipAll)?.reconcile(&client).await
+            };
+            let api = async {
+                reads(&mut handle,&[owned(0,"a",false),owned(1,"b",false)]).await;
+                list(&mut handle,vec![a.clone(),b.clone()]).await;
+                assert!(handle.next_request().await.is_none());
+            };
+            let result = tokio::join!(run,api).0;
+            if valid {
+                result.unwrap();
+            } else {
+                assert!(result.unwrap_err().to_string().contains("invalid fabric allocation"));
+            }
+        }
+    }
+}

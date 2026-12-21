@@ -2,20 +2,20 @@
 
 ## 1. Pool inventory
 
-- [ ] 1.1 Add a validated fixed pool to `dra-fabric` with common settings and lookup by device. Test empty, duplicate, unknown and reordered devices. Compile a public usage example and the unchanged single-slot example.
-- [ ] 1.2 Share the inventory projection with the single-slot path. Mock the publisher to verify both devices, selector, binding conditions, stable slice identity and generation across restarts. Verify unsupported or stripped skip policy fails closed on the relevant schemas.
+- [x] 1.1 Add a validated fixed pool to `dra-fabric` with common settings and lookup by device. Test empty, duplicate, unknown and reordered devices. Compile a public usage example and the unchanged single-slot example.
+- [x] 1.2 Share the inventory projection with the single-slot path. Mock the publisher to verify both devices, selector, binding conditions, stable slice identity and generation across restarts. Verify unsupported or stripped skip policy fails closed on the relevant schemas.
 
 ## 2. Ownership and retirement
 
-- [ ] 2.1 Reuse the per-slot transition logic over one complete claim list obtained after backend observations. Test read order, at most one conditional change per slot, partial lists, ambiguous results, conflicting holders, terminating claims and unrelated allocations.
-- [ ] 2.2 Enforce independent progress and cross-slot UID fencing. Exercise failed activation, bounded backend failures, lost responses, stale writes, restart and same-UID moves in both iteration orders. Assert that no new activation precedes verified revocation and a healthy peer keeps its epoch and readiness time.
-- [ ] 2.3 Add guarded pool withdrawal and document writer ownership, snapshot freshness and drain order in the library guide. Test remaining claims, missing snapshots, mismatched device sets, stale release and successful withdrawal with foreign slices preserved.
+- [x] 2.1 Reuse the per-slot transition logic over one complete claim list obtained after backend observations. Test read order, at most one conditional change per slot, partial lists, ambiguous results, conflicting holders, terminating claims and unrelated allocations.
+- [x] 2.2 Enforce independent progress and cross-slot UID fencing. Exercise failed activation, bounded backend failures, lost responses, stale writes, restart and same-UID moves in both iteration orders. Assert that no new activation precedes verified revocation and a healthy peer keeps its epoch and readiness time.
+- [x] 2.3 Add guarded pool withdrawal and document writer ownership, snapshot freshness and drain order in the library guide. Test remaining claims, missing snapshots, mismatched device sets, stale release and successful withdrawal with foreign slices preserved.
 
 ## 3. Opt-in example
 
-- [ ] 3.1 Bind two slots to distinct precreated ConfigMaps and configure the controller and withdrawal command consistently. Mock both API paths and verify swapped records, aliasing and stale revisions cannot mutate ownership. Verify the original single-slot record still loads.
-- [ ] 3.2 Route worker preparation through the actual allocation and recheck the selected backend and claim. Test both slots in one batch, swapped or stale evidence, independent failure, correct CDI identity and UID-local cleanup. Verify controller-only allocations require wildcard skip and no node service.
-- [ ] 3.3 Render both deployment modes and three independent two-replica workloads. Verify named backend permissions, one count-one request per claim, no slot pinning, per-workload anti-affinity and claim-specific mounts only where required. Keep existing single-slot and collective fixtures working.
+- [x] 3.1 Bind two slots to distinct precreated ConfigMaps and configure the controller and withdrawal command consistently. Mock both API paths and verify swapped records, aliasing and stale revisions cannot mutate ownership. Verify the original single-slot record still loads.
+- [x] 3.2 Route worker preparation through the actual allocation and recheck the selected backend and claim. Test both slots in one batch, swapped or stale evidence, independent failure, correct CDI identity and UID-local cleanup. Verify controller-only allocations require wildcard skip and no node service.
+- [x] 3.3 Render both deployment modes and three independent two-replica workloads. Verify named backend permissions, one count-one request per claim, no slot pinning, per-workload anti-affinity and claim-specific mounts only where required. Keep existing single-slot and collective fixtures working.
 - [ ] 3.4 Document setup, saturation, release, withdrawal and rollback with bounded checks in the example guide. Verify the commands against rendered objects and cover the allocation mapping and peer stability assertions in Rust. Keep `wtd6` and `qr2n` independent.
 
 ## 4. Integrated acceptance

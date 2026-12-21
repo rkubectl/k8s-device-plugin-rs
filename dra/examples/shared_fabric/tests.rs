@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::fs;
 
 use camino::Utf8Path;
@@ -20,11 +19,18 @@ use k8s_device_plugin_test::kube_mock::respond;
 
 use super::*;
 
+mod pool;
+
 const READY: &str = "fabric.example.com/Ready";
 const FAILED: &str = "fabric.example.com/Failed";
 
 fn required() -> FabricSlot {
     fabric(NodeOperations::Required).unwrap()
+}
+
+async fn reconcile(client: &kube::Client, slot: &FabricSlot) -> io::Result<()> {
+    slot.reconcile(client, Backend::read(client, SINGLE).await?)
+        .await
 }
 
 fn allocation(uid: &str) -> resourcev1::ResourceClaim {
@@ -67,7 +73,7 @@ async fn body(request: http::Request<kube::client::Body>) -> json::Value {
 #[tokio::test]
 async fn advertises_only_one_island_slot_without_node_binding() {
     let (client, mut handle) = mock_kube_client();
-    let publisher = publisher(client, &required()).unwrap();
+    let publisher = publisher(client, &required().into(), WRITER).unwrap();
     let script = async {
         let list = respond(
             &mut handle,
@@ -359,11 +365,11 @@ async fn rejects_corrupt_or_exhausted_state_and_ambiguous_holders() {
     fixture.claim.metadata.deletion_timestamp = Some(metav1::Time::now());
     fixture.observe().await.unwrap();
     let (client, _) = mock_kube_client();
-    assert!(Backend::from_map(&client, active("old", 0)).is_err());
-    assert!(Backend::from_map(&client, active("", 1)).is_err());
-    assert!(Backend::from_map(&client, slot(1, json::json!("unknown"))).is_err());
+    assert!(Backend::from_map(&client, SINGLE, active("old", 0)).is_err());
+    assert!(Backend::from_map(&client, SINGLE, active("", 1)).is_err());
+    assert!(Backend::from_map(&client, SINGLE, slot(1, json::json!("unknown"))).is_err());
     fixture.map.data = None;
-    assert!(Backend::from_map(&client, fixture.map).is_err());
+    assert!(Backend::from_map(&client, SINGLE, fixture.map).is_err());
 }
 
 #[tokio::test]
@@ -381,7 +387,7 @@ async fn stale_empty_observation_and_withdrawal_use_original_backend_revision() 
         };
         let run = async {
             if retire {
-                withdraw(client).await
+                withdraw(client, false).await
             } else {
                 reconcile(&client, &required()).await
             }
@@ -391,12 +397,16 @@ async fn stale_empty_observation_and_withdrawal_use_original_backend_revision() 
 }
 
 fn worker(root: &Utf8Path) -> (DraPluginService, kube_mock::MockKubeHandle) {
+    worker_for(root, false)
+}
+
+fn worker_for(root: &Utf8Path, multi: bool) -> (DraPluginService, kube_mock::MockKubeHandle) {
     let (client, handle) = mock_kube_client();
     let options = DeviceMetadataOptions::v1beta1()
         .with_plugin_directories(root, root)
         .with_cdi_directory(root.join("cdi"));
     (
-        node::service(client, DRIVER.parse().unwrap(), options).unwrap(),
+        node::service(client, DRIVER.parse().unwrap(), options, multi).unwrap(),
         handle,
     )
 }
@@ -466,7 +476,7 @@ async fn detach(root: &Utf8Path, uid: &str) {
     assert!(response.claims[uid].error.is_empty());
 }
 
-fn assert_attached(root: &Utf8Path, uid: &str) {
+fn assert_attached(root: &Utf8Path, uid: &str) -> json::Value {
     let path = root.join(format!("dra-device-metadata/{uid}/fabric/metadata.json"));
     let metadata: json::Value = json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(metadata["metadata"]["uid"], uid);
@@ -475,6 +485,7 @@ fn assert_attached(root: &Utf8Path, uid: &str) {
     let mount = &cdi["devices"][0]["containerEdits"]["mounts"][0];
     assert_eq!(mount["hostPath"], path.as_str());
     assert_eq!(mount["options"], json::json!(["ro", "bind"]));
+    metadata
 }
 
 #[tokio::test]
@@ -564,7 +575,7 @@ async fn refuses_conflicting_owners_and_withdrawal_before_drain() {
                 .contains("conflicting")
         );
         assert!(
-            withdraw(client)
+            withdraw(client, false)
                 .await
                 .unwrap_err()
                 .to_string()
@@ -603,8 +614,8 @@ async fn missing_or_replaced_config_map_is_never_adopted_by_a_write() {
         assert_eq!(body(put).await["metadata"]["uid"], "backend");
     };
     let run = async {
-        assert!(Backend::read(&client).await.is_err());
-        let original = Backend::from_map(&client, active("old", 4)).unwrap();
+        assert!(Backend::read(&client, SINGLE).await.is_err());
+        let original = Backend::from_map(&client, SINGLE, active("old", 4)).unwrap();
         assert!(original.release().await.is_err());
     };
     tokio::join!(script, run);
@@ -616,10 +627,10 @@ async fn delayed_activation_and_release_cannot_overwrite_new_epoch() {
         let mut fixture = Fixture::new(allocation("old"));
         fixture.step(http::Method::PUT, 200).await;
         let (client, mut handle) = mock_kube_client();
-        let pending = Backend::from_map(&client, fixture.map.clone()).unwrap();
+        let pending = Backend::from_map(&client, SINGLE, fixture.map.clone()).unwrap();
         fixture.step(http::Method::PATCH, 200).await;
         fixture.step(http::Method::PUT, 200).await;
-        let first = Backend::from_map(&client, fixture.map.clone()).unwrap();
+        let first = Backend::from_map(&client, SINGLE, fixture.map.clone()).unwrap();
         fixture.claim = allocation(uid);
         fixture.step(http::Method::PUT, 200).await;
         fixture.acquire(200).await;
@@ -707,7 +718,7 @@ k8s_openapi::k8s_if_ge_1_37! {
         fixture.acquire(200).await;
         fixture.observe().await.unwrap();
         let (client, _) = mock_kube_client();
-        let first = Backend::from_map(&client, fixture.map.clone()).unwrap();
+        let first = Backend::from_map(&client, SINGLE, fixture.map.clone()).unwrap();
         assert!(fixture.slot.ready(&fixture.claim, &first).unwrap());
         fixture.claim.status.as_mut().unwrap().devices = None;
         fixture.step(http::Method::PUT, 200).await;
@@ -737,7 +748,7 @@ async fn controller_only_never_starts_reconciliation_without_server_support() {
         assert!(handle.next_request().await.is_none());
     };
     let (_, result) = tokio::time::timeout(Duration::from_secs(3), async {
-        tokio::join!(script, controller(client, NodeOperations::SkipAll))
+        tokio::join!(script, controller(client, NodeOperations::SkipAll, false))
     })
     .await
     .unwrap();

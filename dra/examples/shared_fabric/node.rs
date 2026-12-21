@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use camino::Utf8Path;
 
 use k8s_device_plugin_dra::ClaimResolver;
@@ -18,7 +16,7 @@ use k8s_device_plugin_proto::dra;
 use super::*;
 
 struct Endpoint {
-    slot: FabricSlot,
+    layout: Layout,
     client: kube::Client,
 }
 
@@ -32,12 +30,17 @@ impl Endpoint {
         };
         if claim.namespace != NAMESPACE
             || device.pool_name.as_str() != POOL
-            || device.device_name.as_str() != SLOT
             || device.admin_access()
             || device.request_name.as_deref() != Some("fabric")
         {
             return Err(unavailable());
         }
+        let slot = self
+            .layout
+            .pool
+            .slot(&device.device_name)
+            .ok_or_else(unavailable)?;
+        let binding = self.layout.bindings[&device.device_name];
 
         let claims = self.client.resource_claims(claim);
         let read = || async {
@@ -50,26 +53,19 @@ impl Endpoint {
         if current.metadata.uid.as_ref() != Some(&claim.uid)
             || current.metadata.name.as_ref() != Some(&claim.name)
             || current.metadata.deletion_timestamp.is_some()
-            || !self.slot.allocated(&current)
+            || !slot.allocated(&current)
         {
             return Err(unavailable());
         }
-        let backend = Backend::read(&self.client)
+        let backend = Backend::read(&self.client, binding)
             .await
             .map_err(|_| unavailable())?;
-        if !self
-            .slot
-            .ready(&current, &backend)
-            .map_err(|_| unavailable())?
-        {
+        if !slot.ready(&current, &backend).map_err(|_| unavailable())? {
             return Err(unavailable());
         }
         let latest = read().await?;
         if latest.allocation() != current.allocation()
-            || !self
-                .slot
-                .ready(&latest, &backend)
-                .map_err(|_| unavailable())?
+            || !slot.ready(&latest, &backend).map_err(|_| unavailable())?
         {
             return Err(unavailable());
         }
@@ -106,27 +102,33 @@ pub(super) fn service(
     client: kube::Client,
     driver: DriverName,
     options: DeviceMetadataOptions,
+    multi: bool,
 ) -> io::Result<DraPluginService> {
     let resolver = ClaimResolver::new(client.clone(), driver.clone());
     DraPluginService::new(
         resolver,
         Endpoint {
             client,
-            slot: fabric(NodeOperations::Required)?,
+            layout: Layout::new(multi, NodeOperations::Required)?,
         },
     )
     .with_device_metadata(driver, options)
 }
 
-pub(super) async fn run(client: kube::Client) -> io::Result<()> {
+pub(super) async fn run(client: kube::Client, multi: bool) -> io::Result<()> {
     let driver: DriverName = DRIVER.parse().map_err(io::Error::other)?;
     let directory = Utf8Path::new(dra::KUBELET_PLUGINS_PATH).join(DRIVER);
     let registration = DraRegistrationServer::new(&driver, directory.join("plugin.sock"));
     // The deployment mounts the three host directories. Only the controller
     // publishes inventory, so this process needs no ResourceSlice permissions.
-    let plugin = service(client, driver.clone(), DeviceMetadataOptions::v1beta1())?
-        .spawn(&driver)
-        .await?;
+    let plugin = service(
+        client,
+        driver.clone(),
+        DeviceMetadataOptions::v1beta1(),
+        multi,
+    )?
+    .spawn(&driver)
+    .await?;
     let registrar = registration.spawn().await?;
     let result = tokio::select! {
         result = plugin => result,

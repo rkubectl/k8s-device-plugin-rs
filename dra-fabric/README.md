@@ -42,13 +42,56 @@ release the shared slot. For a centrally provisioned fabric, use
 `DRAOptionalNodeOperations`. No node plugin or CDI mount is needed in this
 mode. Both modes require binding conditions and claim device status.
 
+## Independent slots in one pool
+
+Use [`FabricPool`] when several named claims can run concurrently on one
+island. Each claim requests one device. Kubernetes chooses the device and
+all Pods referencing that claim share it. Publish the complete fixed set
+through one writer, including occupied slots. Each slot must have independent
+capacity and a separate durable record.
+
+```rust
+use k8s_device_plugin_dra_controller::ClusterAccess;
+use k8s_device_plugin_dra_fabric::FabricPool;
+use k8s_device_plugin_dra_fabric::NodeOperations;
+
+async fn publish(client: kube::Client) -> Result<FabricPool, Box<dyn std::error::Error>> {
+    let pool = FabricPool::new(
+        "fabric.example.com".parse()?,
+        "island-a".parse()?,
+        ["slot-0".parse()?, "slot-1".parse()?],
+        "fabric-example",
+        "fabric",
+        NodeOperations::Required,
+    )?;
+    pool.publisher(client, "island-a-writer", ClusterAccess::AllNodes)?
+        .publish_once().await?;
+    Ok(pool)
+}
+```
+
+For each pass, read every configured record with a bounded timeout. Verify
+its device binding and retain each result, including errors, keyed by device.
+Pass this map to [`FabricPool::reconcile`]. It lists claims once after the
+reads and attempts at most one change per slot. Unreadable records prevent
+new activation because they could still own the same UID. A transfer waits
+for a fresh observation of release even if the release succeeded this pass.
+Retry the entire pass with fresh observations.
+
+Use [`FabricPool::slot`] for worker checks only. Never publish or withdraw
+one member separately. Stop submissions and the sole writer, verify every
+record, then call [`FabricPool::ensure_drained`]. Conditionally release any
+remaining owners. Reread all records, rejecting replacements, and pass the
+complete idle set and original writer ID to [`FabricPool::withdraw`]. It
+checks the namespace again before removing the writer's inventory.
+
 ## Backend contract
 
 * Run one active writer with a stable dedicated ID. Enforce the namespace
   boundary through admission. An allocation outside the watched namespace
   would be invisible to the controller.
 * Read a fresh [`FabricSnapshot`] before each reconciliation. Each pass
-  makes at most one conditional change. Poll again after success or error.
+  makes at most one conditional change per slot. Poll again after success or error.
   Concurrent writes and lost responses require fresh reads.
 * Reserve from Idle with a unique epoch. The controller writes a Pending
   marker on the observed claim revision before activation. Persist Active
