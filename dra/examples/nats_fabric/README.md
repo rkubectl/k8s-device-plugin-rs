@@ -2,8 +2,10 @@
 
 Two Pods on different workers can request one shared ResourceClaim and
 exchange messages through their own TLS-protected Core NATS account.
-The [Kubernetes 1.37.0 validation results](../../../docs/validation/8i12-2026-12-22.json)
-cover both required node operations and controller-only allocation.
+The [release image](../../../docs/validation/fy0i-2026-12-23.json) and
+[earlier development build](../../../docs/validation/8i12-2026-12-22.json)
+passed the Kubernetes 1.37.0 tests with required node operations and
+controller-only allocation.
 
 This disposable example runs a singleton Core NATS **2.15.4** broker. To test
 the contract locally with that binary and OpenSSL on PATH, from the repo root run
@@ -69,18 +71,35 @@ and the existing required-mode node binary. No registry push is needed.
 
 ```sh
 container build --arch arm64 -f dra/examples/nats_fabric/Dockerfile -t shared-fabric:local .
+mkdir -p target
+container image save --arch arm64 -o target/nats-fabric.tar shared-fabric:local
 ```
 
-Load the image into both workers before starting. Use a private kubeconfig
-whose current context and control-plane name are `dra-fab-` followed by
+Use a private kubeconfig whose current context and control-plane name
+are `dra-fab-` followed by
 ten lowercase hex digits, with workers named `<context>-worker-1` and
-`<context>-worker-2`. Set the expected CRI image ID from both workers.
-Controller-only requires [DRAOptionalNodeOperations](../shared_fabric/README.md#controller-only-walkthrough)
-on all three nodes and omits the node DaemonSet and its grants.
+`<context>-worker-2`. On Apple Container with separate worker image stores,
+import the same archive into both workers. Verify the two CRI image IDs
+match and use that config digest for the test.
 
 ```sh
 export KUBECONFIG="${KUBECONFIG:?private absolute path}"
 export FABRIC_TEST_CONTEXT="${FABRIC_TEST_CONTEXT:?new disposable context}"
+(
+  set -eu
+  test "$(kubectl config current-context)" = "$FABRIC_TEST_CONTEXT"
+  for worker in "$FABRIC_TEST_CONTEXT-worker-1" "$FABRIC_TEST_CONTEXT-worker-2"; do
+    container exec -i "$worker" ctr -n k8s.io images import --local - < target/nats-fabric.tar
+    container exec "$worker" crictl inspecti -o json docker.io/library/shared-fabric:local |
+      jq -er '.status.id'
+  done
+)
+```
+
+Controller-only requires [DRAOptionalNodeOperations](../shared_fabric/README.md#controller-only-walkthrough)
+on all three nodes and omits the node DaemonSet and its grants.
+
+```sh
 export FABRIC_IMAGE_ID="${FABRIC_IMAGE_ID:?expected CRI sha256 ID}"
 export FABRIC_MODE="${FABRIC_MODE:-required}"  # or controller-only
 K8S_OPENAPI_ENABLED_VERSION=1.37 cargo test --locked -p k8s-device-plugin-dra \

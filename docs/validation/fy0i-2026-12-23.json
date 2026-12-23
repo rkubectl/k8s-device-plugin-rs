@@ -1,0 +1,77 @@
+{
+  "task": "k8s-device-plugin-rs-fy0i",
+  "date": "2026-12-23",
+  "scope": "Release Dockerfile and fixed-pair NATS fabric lifecycle in both node modes on separate disposable Kubernetes clusters.",
+  "sourceCommit": "b7173ea8ef6e9bf0e1cda03c0f763748ad23192b",
+  "test": "dra/examples/nats_fabric/live.rs",
+  "testName": "live::kubernetes",
+  "testSourceBlob": "aad827dfdf614b7fef0af4824dc7450e0c24c7c5",
+  "infrastructure": "The profile lifecycle in dra/hack/validate-shared-fabric.py created private kubeconfigs, checked native VM settings, imported the unmodified OCI archive on both workers and enabled the optional gate for the controller-only run. A temporary adapter ran the compiled Rust live test in place of the simulated exercise. Both worker CRI IDs had to match the exported image config digest before each test.",
+  "environment": {
+    "kubernetes": "v1.37.0",
+    "container": "1.8.0",
+    "helper": "1.8.0-k8s-versioned (7b8465d)",
+    "kubectl": "v1.38.0",
+    "architecture": "arm64",
+    "rosetta": false,
+    "sharedImageStore": false,
+    "workersPerCluster": 2
+  },
+  "build": {
+    "context": "Clean archive of the source commit with the pinned kubelet submodule populated.",
+    "command": "container build --arch arm64 -f dra/examples/nats_fabric/Dockerfile -t shared-fabric:local .",
+    "dockerfileBlob": "de609f1cfe5d46e7f0e3eacabd1553498ff5ca8c",
+    "kubeletSubmodule": "98912ce841e56c346b0e9a086eee5ee6c2764832",
+    "cargoLockBlob": "072ce215e7fd0d5b906e187a32216a028056ca45",
+    "builderBase": "rust:1.98-slim@sha256:4cd829461bd5c4d511c32e269da9cb8929223b666519d8004e35fc8d1d771ab7",
+    "runtimeBase": "debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979",
+    "profile": "release",
+    "schema": "1.37",
+    "k8sOpenapi": "0.29.0",
+    "natsServer": "2.15.4",
+    "natsArchiveSha256": "8ce448e40add804c5ed7be3fffe6d0e821d62afe4206c3241dad5c1266434d93",
+    "archiveSha256": "0df48b3fc384473a08ae609cae325419ce739cb1c5af649e9c035f33cb061bfc",
+    "index": "sha256:e248bdc2ce55c029ff9e65a01418f0e7e02a2b1e83c9be9cda66145ec070f0cd",
+    "manifest": "sha256:be2687d8661ca8b0f48a468278211cbeabc2d7cea66f40e9645c0d1241a32e3e",
+    "criImageId": "sha256:fd57a3d8c5f40f50b0f9e7dd5b533084b02cb430f79f80a3dbf1f2dc197717d0",
+    "binarySha256": "71ae320540f2f14101b4ebbb675ea3bdca52f1d9950b3c973cbf9f978117637a"
+  },
+  "runs": [
+    {
+      "mode": "required",
+      "profile": "dra-fab-4b904a568d",
+      "seconds": 238.96,
+      "nodePlugins": 2,
+      "optionalNodeOperations": false,
+      "reassignedDevice": "slot-0",
+      "authorizationChecks": 32,
+      "remainingSlices": 0,
+      "passed": true,
+      "profileRemoved": true
+    },
+    {
+      "mode": "controller-only",
+      "profile": "dra-fab-a2f93871b1",
+      "seconds": 247.12,
+      "nodePlugins": 0,
+      "optionalNodeOperations": true,
+      "reassignedDevice": "slot-0",
+      "authorizationChecks": 32,
+      "remainingSlices": 0,
+      "passed": true,
+      "profileRemoved": true
+    }
+  ],
+  "checks": [
+    "Two same-name claims in different namespaces exchanged TLS challenges across workers. A third claim waited while both slots were occupied.",
+    "Controller restart preserved Pod connections, epochs and Ready transition times. A revoked participant could not reconnect, and the isolated peer saw no responder from the other account.",
+    "The replacement joined the original epoch. After release, the waiting claim acquired the vacated slot under a fresh epoch while the other account kept its sessions.",
+    "Broker loss interrupted readiness and blocked withdrawal. A new instance restored exchanges under the existing epochs.",
+    "Withdrawal refused remaining claims. After drain both slots were Idle and the driver had zero ResourceSlices."
+  ],
+  "cleanup": "After each run, all 14 pre-existing profiles, node, VM and container states, image names and digests, system properties, bundled plugin checksums, kubeconfig checksum and current context matched the baseline. The native builder returned to stopped.",
+  "limitations": [
+    "The profiles ran Kubernetes 1.37.0. Version 1.38.0 was the kubectl client only.",
+    "The example assumes trusted authors and dedicated namespaces. It does not qualify production admission controls, broker HA, physical fabric hardware or dynamic workload membership."
+  ]
+}
