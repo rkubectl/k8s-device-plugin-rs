@@ -1,0 +1,488 @@
+use http_body_util::BodyExt as _;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1 as metav1;
+use kube::client;
+
+use k8s_device_plugin_test::kube_mock;
+use k8s_device_plugin_test::kube_mock::mock_kube_client;
+use k8s_device_plugin_test::kube_mock::respond;
+
+use super::*;
+
+fn owner_a() -> Owner {
+    Owner {
+        name: "fabric-a".into(),
+        namespace: FIRST.into(),
+        uid: "claim".into(),
+    }
+}
+
+fn observation() -> Observation {
+    Observation {
+        version: 1,
+        instance: Instance {
+            pod: "broker-uid".into(),
+            process: "process".into(),
+        },
+        slots: BTreeMap::from([(SLOT.into(), "store".into())]),
+        confirmed: default(),
+    }
+}
+
+fn map(state: &State, counter: u64) -> corev1::ConfigMap {
+    let slot = json::json!({
+        "version": 1,
+        "driver": DRIVER,
+        "pool": POOL,
+        "device": SLOT,
+        "counter": counter,
+        "state": state
+    });
+    corev1::ConfigMap {
+        metadata: metav1::ObjectMeta {
+            namespace: Some(SYSTEM.into()),
+            name: Some(PAIR[0].name.into()),
+            uid: Some("store".into()),
+            resource_version: Some("42".into()),
+            ..default()
+        },
+        data: Some(BTreeMap::from([
+            ("slot.json".into(), slot.to_string()),
+            (INTENT.into(), r#"{"version":1,"action":"Closed"}"#.into()),
+        ])),
+        ..default()
+    }
+}
+
+fn request(policy: Policy) -> Request {
+    Request {
+        device: SLOT.into(),
+        epoch: "store:1".into(),
+        owner: Some(owner_a()),
+        operation: "activate".into(),
+        target: observation().instance,
+        policy,
+    }
+}
+
+fn with_request(mut object: corev1::ConfigMap, request: Request) -> corev1::ConfigMap {
+    object.data.as_mut().unwrap().insert(
+        INTENT.into(),
+        json::to_string(&Intent {
+            version: 1,
+            action: Action::Apply(Box::new(request)),
+        })
+        .unwrap(),
+    );
+    object
+}
+
+#[tokio::test]
+async fn incomplete_replaced_and_inconsistent_records_fail_closed() {
+    let (client, _) = mock_kube_client();
+    let pool = pool(NodeOperations::Required).unwrap();
+    let decode = |map| {
+        Record::decode(Backend::from_map(
+            &client,
+            PAIR[0],
+            pool.slot(SLOT).unwrap(),
+            map,
+        )?)
+    };
+    let active = map(&State::Active(owner_a()), 1);
+    assert!(decode(active.clone()).is_err());
+    for bad in [None, Some("{}"), Some(r#"{"version":2,"action":"Closed"}"#)] {
+        let mut record = map(&State::Idle, 0);
+        let data = record.data.as_mut().unwrap();
+        data.remove(INTENT);
+        if let Some(value) = bad {
+            data.insert(INTENT.into(), value.into());
+        }
+        assert!(decode(record).is_err());
+    }
+    let open = request(Policy::Open(default()));
+    let original = with_request(active.clone(), open.clone());
+    let mut changed = original.clone();
+    changed.metadata_mut().uid = Some("different".into());
+    assert!(decode(changed).is_err());
+    let mut stale = original.clone();
+    stale.metadata_mut().resource_version = None;
+    assert!(decode(stale).is_err());
+    let mut other = open;
+    other.owner.as_mut().unwrap().namespace = SECOND.into();
+    assert!(decode(with_request(active.clone(), other)).is_err());
+    let key = nkeys::KeyPair::new_user().public_key();
+    let duplicate = request(Policy::Open(Members::from([
+        ("p1".into(), key.clone()),
+        ("p2".into(), key),
+    ])));
+    assert!(decode(with_request(active, duplicate)).is_err());
+    let worker = Backend::from_map(&client, PAIR[0], pool.slot(SLOT).unwrap(), original).unwrap();
+    assert_eq!(worker.state(), &State::Active(owner_a()));
+    assert_eq!(worker.epoch(), "store:1");
+}
+
+#[tokio::test]
+async fn exact_confirmation_survives_retry_but_never_crosses_incarnations() {
+    let (client, _) = mock_kube_client();
+    let pool = pool(NodeOperations::Required).unwrap();
+    let decode = |request| {
+        let object = with_request(map(&State::Active(owner_a()), 1), request);
+        Record::decode(
+            Backend::from_map(&client, PAIR[0], pool.slot(SLOT).unwrap(), object).unwrap(),
+        )
+        .unwrap()
+    };
+    let open = request(Policy::Open(default()));
+    let records = BTreeMap::from([(SLOT.parse().unwrap(), decode(open.clone()))]);
+    let mut observed = observation();
+    assert!(!observed.confirms(&records[SLOT]));
+    observed = observed.desired(&records).unwrap();
+    assert!(observed.confirms(&records[SLOT]));
+    assert_eq!(observed.accounts().unwrap().len(), 1);
+    assert_eq!(observed.desired(&records).unwrap(), observed);
+    let mut delayed = open;
+    delayed.operation = "earlier".into();
+    assert!(!observed.confirms(&decode(delayed)));
+    let revoked = decode(request(Policy::Revoke));
+    assert!(!observed.confirms(&revoked));
+    let mut next = observed
+        .desired(&BTreeMap::from([(SLOT.parse().unwrap(), revoked)]))
+        .unwrap();
+    assert!(next.accounts().unwrap().is_empty());
+    assert!(!next.confirms(&records[SLOT]));
+    next.instance.process = "new".into();
+    assert!(
+        next.desired(&records)
+            .unwrap()
+            .accounts()
+            .unwrap()
+            .is_empty()
+    );
+    observed.slots.insert(SLOT.into(), "replaced".into());
+    assert!(observed.desired(&records).is_err());
+}
+
+#[tokio::test]
+async fn conditional_update_cannot_retry_a_stale_release_or_lose_intent() {
+    for outcome in ["conflict", "replaced", "lost-intent", "success"] {
+        let (client, mut api) = mock_kube_client();
+        let pool = pool(NodeOperations::Required).unwrap();
+        let pending = State::Pending {
+            owner: owner_a(),
+            revision: "claim-rv".into(),
+        };
+        let object = map(&pending, 1);
+        let backend =
+            Backend::from_map(&client, PAIR[0], pool.slot(SLOT).unwrap(), object.clone()).unwrap();
+        let observed = observation();
+        let update = Record::decode(backend).unwrap().issue(
+            &observed.instance,
+            Policy::Revoke,
+            "remove".into(),
+        );
+        let serve = async {
+            if outcome == "conflict" {
+                let request = respond(
+                    &mut api,
+                    409,
+                    &json::json!({
+                        "status": "Failure",
+                        "code": 409,
+                        "reason": "Conflict",
+                        "message": "stale"
+                    }),
+                )
+                .await;
+                assert_eq!(request.method(), http::Method::PUT);
+                return;
+            }
+            let (request, send) = api.next_request().await.unwrap();
+            assert_eq!(request.method(), http::Method::PUT);
+            let mut written = json::from_slice::<corev1::ConfigMap>(
+                &request.into_body().collect().await.unwrap().to_bytes(),
+            )
+            .unwrap();
+            assert_eq!(written.metadata(), object.metadata());
+            assert_eq!(
+                json::from_str::<json::Value>(&written.data.as_ref().unwrap()["slot.json"])
+                    .unwrap(),
+                json::from_str::<json::Value>(&object.data.as_ref().unwrap()["slot.json"]).unwrap()
+            );
+            written.metadata_mut().resource_version = Some("43".into());
+            match outcome {
+                "replaced" => written.metadata_mut().uid = Some("another".into()),
+                "lost-intent" => written.data = object.data,
+                _ => {}
+            }
+            send.send_response(http::Response::new(client::Body::from(
+                json::to_vec(&written).unwrap(),
+            )));
+        };
+        let (result, ()) = tokio::join!(update, serve);
+        assert_eq!(result.is_ok(), outcome == "success");
+    }
+}
+
+// Each pass creates a new controller client. Only persisted API objects survive.
+struct Fixture {
+    maps: [corev1::ConfigMap; 2],
+    claim: resourcev1::ResourceClaim,
+    observed: Observation,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let mut observed = observation();
+        observed.slots.insert("slot-1".into(), "other".into());
+        let mut other = map(&State::Idle, 0);
+        other.metadata_mut().uid = Some("other".into());
+        other.metadata_mut().name = Some(PAIR[1].name.into());
+        let data = other.data.as_mut().unwrap().get_mut("slot.json").unwrap();
+        *data = data.replace(SLOT, "slot-1");
+        let mut claim = kube_mock::resource_claim(
+            "fabric-a",
+            FIRST,
+            "claim",
+            Some(kube_mock::allocated_claim_status(
+                DRIVER, POOL, SLOT, "fabric",
+            )),
+        );
+        claim.metadata_mut().resource_version = Some("23".into());
+        let result = &mut claim.allocation_results_mut().unwrap()[0];
+        result.binding_conditions = Some(vec!["fabric.example.com/Ready".into()]);
+        result.binding_failure_conditions = Some(vec!["fabric.example.com/Failed".into()]);
+        Self {
+            maps: [map(&State::Idle, 0), other],
+            claim,
+            observed,
+        }
+    }
+
+    fn state(&self) -> State {
+        let data = json::from_str::<json::Value>(&self.maps[0].data.as_ref().unwrap()["slot.json"])
+            .unwrap();
+        json::from_value(data["state"].clone()).unwrap()
+    }
+
+    fn intent(&self) -> Request {
+        let raw = &self.maps[0].data.as_ref().unwrap()[INTENT];
+        let Action::Apply(r) = json::from_str::<Intent>(raw).unwrap().action else {
+            panic!("no operation")
+        };
+        *r
+    }
+
+    fn confirm(&mut self) {
+        self.observed.confirmed.insert(SLOT.into(), self.intent());
+    }
+
+    async fn pass(&mut self) -> io::Result<()> {
+        let (client, mut api) = mock_kube_client();
+        let run = async move {
+            let pool = pool(NodeOperations::Required)?;
+            controller::reconcile(&client, &pool).await
+        };
+        let serve = async {
+            let mut listed = false;
+            while let Some((request, send)) = api.next_request().await {
+                let path = request.uri().path().to_owned();
+                let data = match *request.method() {
+                    http::Method::GET if path.ends_with("/resourceclaims") => {
+                        assert_eq!(path, "/apis/resource.k8s.io/v1/resourceclaims");
+                        assert!(!listed);
+                        listed = true;
+                        json::to_vec(&k8s_openapi::List {
+                            items: vec![self.claim.clone()],
+                            ..default()
+                        })
+                    }
+                    http::Method::GET if path.ends_with("/resourceclaims/fabric-a") => {
+                        json::to_vec(&self.claim)
+                    }
+                    http::Method::GET if path.contains("/pods/fabric-a-") => {
+                        assert_eq!(
+                            self.claim.device_statuses().unwrap()[0]
+                                .conditions
+                                .as_ref()
+                                .unwrap()[0]
+                                .status,
+                            "True"
+                        );
+                        let status =
+                            kube::core::Status::failure("absent", "NotFound").with_code(404);
+                        send.send_response(
+                            http::Response::builder()
+                                .status(404)
+                                .body(client::Body::from(json::to_vec(&status).unwrap()))
+                                .unwrap(),
+                        );
+                        continue;
+                    }
+                    http::Method::GET if path.ends_with("/pods/broker") => {
+                        json::to_vec(&corev1::Pod {
+                            metadata: metav1::ObjectMeta {
+                                namespace: Some(SYSTEM.into()),
+                                name: Some(BROKER.into()),
+                                uid: Some("broker-uid".into()),
+                                ..default()
+                            },
+                            status: Some(corev1::PodStatus {
+                                container_statuses: Some(vec![corev1::ContainerStatus {
+                                    name: BROKER.into(),
+                                    ready: true,
+                                    ..default()
+                                }]),
+                                ..default()
+                            }),
+                            ..default()
+                        })
+                    }
+                    http::Method::GET if path.ends_with(OBSERVATION) => {
+                        json::to_vec(&corev1::ConfigMap {
+                            metadata: metav1::ObjectMeta {
+                                namespace: Some(SYSTEM.into()),
+                                name: Some(OBSERVATION.into()),
+                                uid: Some("evidence".into()),
+                                resource_version: Some("1".into()),
+                                ..default()
+                            },
+                            data: Some(BTreeMap::from([(
+                                RESULT.into(),
+                                json::to_string(&self.observed).unwrap(),
+                            )])),
+                            ..default()
+                        })
+                    }
+                    http::Method::GET => {
+                        let slot = PAIR
+                            .iter()
+                            .position(|binding| path.ends_with(binding.name))
+                            .unwrap();
+                        json::to_vec(&self.maps[slot])
+                    }
+                    http::Method::PUT => {
+                        assert!(path.ends_with(PAIR[0].name));
+                        assert!(listed || self.intent().policy == Policy::Revoke);
+                        let body = request.into_body().collect().await.unwrap().to_bytes();
+                        let mut written = json::from_slice::<corev1::ConfigMap>(&body).unwrap();
+                        assert_eq!(written.metadata(), self.maps[0].metadata());
+                        written
+                            .metadata_mut()
+                            .resource_version
+                            .as_mut()
+                            .unwrap()
+                            .push('x');
+                        self.maps[0] = written;
+                        json::to_vec(&self.maps[0])
+                    }
+                    http::Method::PATCH => {
+                        assert!(listed && path.ends_with("/resourceclaims/fabric-a/status"));
+                        let body = request.into_body().collect().await.unwrap().to_bytes();
+                        let patch = json::from_slice::<json::Value>(&body).unwrap();
+                        self.claim.status.as_mut().unwrap().devices =
+                            Some(json::from_value(patch["status"]["devices"].clone()).unwrap());
+                        json::to_vec(&self.claim)
+                    }
+                    _ => panic!("unexpected operation"),
+                }
+                .unwrap();
+                send.send_response(http::Response::new(client::Body::from(data)));
+            }
+        };
+        tokio::join!(run, serve).0
+    }
+}
+
+#[tokio::test]
+async fn complete_list_and_current_confirmation_gate_ownership_and_readiness() {
+    let mut fixture = Fixture::new();
+    fixture.claim.metadata_mut().namespace = Some("outside".into());
+    assert!(fixture.pass().await.is_err());
+    assert_eq!(fixture.state(), State::Idle);
+    fixture.claim.metadata_mut().namespace = Some(FIRST.into());
+    fixture.pass().await.unwrap();
+    assert!(matches!(fixture.state(), State::Pending { .. }));
+    fixture.pass().await.unwrap();
+    assert!(fixture.pass().await.is_err());
+    assert_eq!(fixture.intent().policy, Policy::Open(default()));
+    let pending = fixture.maps.clone();
+    assert!(fixture.pass().await.is_err());
+    assert_eq!(fixture.maps, pending);
+    fixture.confirm();
+    fixture.pass().await.unwrap();
+    assert!(matches!(fixture.state(), State::Active(_)));
+    fixture.observed.confirmed.clear();
+    assert!(fixture.pass().await.is_err());
+    assert_eq!(
+        fixture.claim.device_statuses().unwrap()[0]
+            .conditions
+            .as_ref()
+            .unwrap()[0]
+            .status,
+        "False"
+    );
+    fixture.confirm();
+    fixture.pass().await.unwrap();
+    assert_eq!(
+        fixture.claim.device_statuses().unwrap()[0]
+            .conditions
+            .as_ref()
+            .unwrap()[0]
+            .status,
+        "True"
+    );
+}
+
+#[tokio::test]
+async fn interrupted_activation_revokes_before_same_uid_can_reacquire() {
+    let mut fixture = Fixture::new();
+    fixture.pass().await.unwrap();
+    fixture.pass().await.unwrap();
+    assert!(fixture.pass().await.is_err());
+    let activate = fixture.intent();
+    let fresh = Fixture::new().claim;
+    fixture.claim.status = None;
+    assert!(fixture.pass().await.is_err());
+    assert_eq!(fixture.intent().policy, Policy::Revoke);
+    fixture.observed.confirmed.insert(SLOT.into(), activate);
+    fixture.claim = fresh;
+    let removing = fixture.maps.clone();
+    assert!(fixture.pass().await.is_err());
+    assert_eq!(fixture.maps, removing);
+    fixture.confirm();
+    fixture.pass().await.unwrap();
+    assert_eq!(fixture.state(), State::Idle);
+    fixture.pass().await.unwrap();
+    fixture.pass().await.unwrap();
+    assert!(fixture.pass().await.is_err());
+    assert_eq!(fixture.intent().epoch, "store:2");
+    assert!(fixture.pass().await.is_err());
+    assert!(matches!(fixture.state(), State::Pending { .. }));
+}
+
+#[tokio::test]
+async fn concurrent_peer_update_invalidates_the_whole_reload() {
+    let (client, _) = mock_kube_client();
+    let pool = pool(NodeOperations::Required).unwrap();
+    let decode = |maps: [corev1::ConfigMap; 2]| {
+        PAIR.into_iter()
+            .zip(maps)
+            .map(|(binding, map)| {
+                let slot = pool.slot(binding.device).unwrap();
+                let backend = Backend::from_map(&client, binding, slot, map).unwrap();
+                (
+                    binding.device.parse().unwrap(),
+                    Record::decode(backend).unwrap(),
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let mut maps = Fixture::new().maps;
+    let before = decode(maps.clone());
+    assert!(Record::unchanged(&before, &decode(maps.clone())));
+    maps[1].metadata_mut().resource_version = Some("43".into());
+    assert!(!Record::unchanged(&before, &decode(maps.clone())));
+    maps[1].metadata_mut().resource_version = Some("42".into());
+    maps[1].metadata_mut().uid = Some("replacement".into());
+    assert!(!Record::unchanged(&before, &decode(maps)));
+}

@@ -40,16 +40,18 @@ k8s-device-plugin-dra-controller.workspace = true
 
 [dev-dependencies]
 k8s-device-plugin-dra-fabric.workspace = true
-async-nats.workspace = true
+async-nats = { workspace = true, features = ["nkeys"] }
 async-trait.workspace = true
 getrandom.workspace = true
 http.workspace = true
 http-body-util.workspace = true
+hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
+nkeys.workspace = true
 prost.workspace = true
 k8s-device-plugin-test = { workspace = true, features = ["capture", "dra"] }
 camino-tempfile.workspace = true
 tracing-subscriber.workspace = true
-tokio = { workspace = true, features = ["process", "test-util"] }
+tokio = { workspace = true, features = ["process", "signal", "test-util"] }
 
 
 [lints]

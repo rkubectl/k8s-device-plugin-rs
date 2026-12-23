@@ -3,12 +3,13 @@
 
 use serde::Deserialize;
 use serde::Serialize;
+use tokio::time;
 
 use k8s_device_plugin_dra_fabric::Owner;
 
 use super::*;
 
-const SYSTEM: &str = "fabric-system";
+pub(super) const SYSTEM: &str = "fabric-system";
 const KEY: &str = "slot.json";
 const BACKEND_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -24,7 +25,7 @@ pub(super) const SINGLE: Binding = Binding {
 };
 pub(super) const PAIR: [Binding; 2] = [
     Binding {
-        device: SLOT,
+        device: SINGLE.device,
         name: "fabric-slot-0",
     },
     Binding {
@@ -45,10 +46,10 @@ struct Record {
 }
 
 pub(super) struct Backend<'a> {
-    binding: Binding,
-    slot: &'a FabricSlot,
+    pub(super) binding: Binding,
+    pub(super) slot: &'a FabricSlot,
     client: &'a kube::Client,
-    map: corev1::ConfigMap,
+    pub(super) map: corev1::ConfigMap,
     record: Record,
     epoch: String,
 }
@@ -108,7 +109,7 @@ impl<'a> Backend<'a> {
         binding: Binding,
         slot: &'a FabricSlot,
     ) -> io::Result<Self> {
-        let map = tokio::time::timeout(
+        let map = time::timeout(
             BACKEND_TIMEOUT,
             client.config_maps(SYSTEM).get(binding.name),
         )
@@ -122,9 +123,19 @@ impl<'a> Backend<'a> {
         self.map.metadata().uid.as_deref()
     }
 
+    // Compare the ownership record as decoded JSON and any accompanying
+    // data as opaque values. JSON field order is immaterial to ownership.
+    fn extensions(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.map
+            .data
+            .iter()
+            .flatten()
+            .filter(|(key, _)| *key != KEY)
+    }
+
     // Consume the observed snapshot so the same decision cannot be issued
     // against a later revision. The owner and counter are part of that snapshot.
-    async fn commit(mut self, state: State) -> io::Result<()> {
+    pub(super) async fn commit(mut self, state: State) -> io::Result<()> {
         self.slot.validate_state(&state)?;
         self.record.state = state;
         let data = json::to_string(&self.record).map_err(io::Error::other)?;
@@ -132,7 +143,7 @@ impl<'a> Backend<'a> {
             .data
             .get_or_insert_default()
             .insert(KEY.into(), data);
-        let stored = tokio::time::timeout(
+        let stored = time::timeout(
             BACKEND_TIMEOUT,
             self.client
                 .config_maps(SYSTEM)
@@ -142,7 +153,10 @@ impl<'a> Backend<'a> {
         .map_err(io::Error::other)?
         .map_err(io::Error::other)?;
         let stored = Self::from_map(self.client, self.binding, self.slot, stored)?;
-        if stored.uid() != self.uid() || stored.record != self.record {
+        if stored.uid() != self.uid()
+            || stored.record != self.record
+            || !stored.extensions().eq(self.extensions())
+        {
             return Err(io::Error::other("backend write did not persist"));
         }
         Ok(())
@@ -185,4 +199,17 @@ impl FabricSnapshot for Backend<'_> {
         }
         self.commit(State::Idle).await
     }
+}
+
+pub(super) fn island() -> ClusterAccess {
+    ClusterAccess::NodeSelector(corev1::NodeSelector {
+        node_selector_terms: vec![corev1::NodeSelectorTerm {
+            match_expressions: Some(vec![corev1::NodeSelectorRequirement {
+                key: "fabric.example.com/island".into(),
+                operator: "In".into(),
+                values: Some(vec!["a".into()]),
+            }]),
+            ..default()
+        }],
+    })
 }

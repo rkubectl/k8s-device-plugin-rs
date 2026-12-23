@@ -1,0 +1,72 @@
+{
+  "task": "k8s-device-plugin-rs-8i12",
+  "date": "2026-12-22",
+  "scope": "Core NATS account isolation and DRA lifecycle on separate disposable Kubernetes clusters with two workers each.",
+  "test": "dra/examples/nats_fabric/live.rs",
+  "testName": "live::kubernetes",
+  "testSourceBlob": "aad827dfdf614b7fef0af4824dc7450e0c24c7c5",
+  "infrastructure": "The existing validate-shared-fabric.py profile lifecycle created private kubeconfigs, loaded the same OCI archive onto both workers, verified VM properties and configured the optional gate for controller-only mode. The Rust test installed the fixtures and exercised the Kubernetes API.",
+  "environment": {
+    "kubernetes": "v1.37.0",
+    "container": "1.8.0",
+    "helper": "1.8.0-k8s-versioned (7b8465d)",
+    "kubectl": "v1.38.0",
+    "architecture": "arm64",
+    "rosetta": false,
+    "sharedImageStore": false,
+    "workersPerCluster": 2
+  },
+  "build": {
+    "kubeletSubmodule": "98912ce841e56c346b0e9a086eee5ee6c2764832",
+    "cargoLockBlob": "072ce215e7fd0d5b906e187a32216a028056ca45",
+    "rust": "1.98.1",
+    "target": "aarch64-unknown-linux-gnu",
+    "schema": "1.37",
+    "k8sOpenapi": "0.29.0",
+    "natsServer": "2.15.4",
+    "natsArchiveSha256": "8ce448e40add804c5ed7be3fffe6d0e821d62afe4206c3241dad5c1266434d93",
+    "manifest": "sha256:cde94e1562b04c3484e5a43cb124de02ae92f30873355ccabcd998773bb8171b",
+    "criImageId": "sha256:1a7287d0f782e4ec42cb0edb1f4461c7263ce641aedfaade36f6ce782a3cafb7",
+    "binarySha256": "8c8609290d32f93c4f9eff4612dd0e4c525b920412a8811c6a65b5123487a4a7"
+  },
+  "runs": [
+    {
+      "mode": "required",
+      "profile": "dra-fab-0e8cd240d7",
+      "seconds": 238.49,
+      "nodePlugins": 2,
+      "optionalNodeOperations": false,
+      "reassignedDevice": "slot-0",
+      "authorizationChecks": 32,
+      "remainingSlices": 0,
+      "passed": true,
+      "profileRemoved": true
+    },
+    {
+      "mode": "controller-only",
+      "profile": "dra-fab-985ff64127",
+      "seconds": 267.61,
+      "nodePlugins": 0,
+      "optionalNodeOperations": true,
+      "reassignedDevice": "slot-0",
+      "authorizationChecks": 32,
+      "remainingSlices": 0,
+      "passed": true,
+      "profileRemoved": true
+    }
+  ],
+  "checks": [
+    "Both pairs exchanged distinct challenges across workers using the same subjects and claim name in separate namespaces.",
+    "The third claim remained unallocated through controller restart and participant replacement. Existing owners, epochs, Ready timestamps and connection IDs survived controller restart.",
+    "The terminating participant reported a denied reconnect while the surviving peer observed no responder. Its replacement joined under the existing epoch.",
+    "After A drained, C acquired its device with a new epoch. B retained its Pods, epoch and connection IDs.",
+    "Broker removal blocked retirement and caused readiness loss. A new instance recovered messaging on the same active epochs.",
+    "Withdrawal refused remaining claims and preserved inventory. After drain, both slots were Idle and the driver had zero slices."
+  ],
+  "cleanup": "Host profiles, VM and container states, image inventory, system properties, bundled plugin checksums, kubeconfig checksum and selected context matched the initial baseline after each final run.",
+  "limitations": [
+    "The native offline GNU build used vendored sources and direct OCI packaging. The release Dockerfile was not exercised.",
+    "The tests assume trusted workload authors and dedicated namespaces. They do not test production admission policy, high availability or physical fabric hardware.",
+    "Same-UID reacquisition and stale requests were tested separately with loopback and mock tests. No Kubernetes 1.38 cluster was started."
+  ]
+}

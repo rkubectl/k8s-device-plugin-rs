@@ -24,6 +24,8 @@ ordinary Deployment starts each participant independently.
 To exchange messages over a software fabric, run the
 [local Core NATS test](#local-core-nats-test). It uses the same pool
 reconciliation with a real broker and a mock Kubernetes API.
+For real cross-worker messaging in either node mode, use the separate
+[Kubernetes NATS example](../nats_fabric/README.md) in a fresh cluster.
 
 ## How it works
 

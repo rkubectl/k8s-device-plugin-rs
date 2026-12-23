@@ -1,0 +1,44 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: broker
+  namespace: fabric-system
+  labels:
+    app: fabric-broker
+spec:
+  restartPolicy: Never
+  serviceAccountName: broker
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    fsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: broker
+      image: shared-fabric:local
+      imagePullPolicy: Never
+      command: [/usr/local/bin/nats_fabric]
+      args: [broker]
+      env:
+        - name: POD_UID
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.uid
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+      volumeMounts:
+        - name: server
+          mountPath: /tls
+          readOnly: true
+  volumes:
+    - name: server
+      projected:
+        defaultMode: 0440
+        sources:
+          - secret:
+              name: fabric-server
+          - configMap:
+              name: fabric-ca

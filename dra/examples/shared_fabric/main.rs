@@ -25,6 +25,7 @@ use backend::Backend;
 use backend::Binding;
 use backend::PAIR;
 use backend::SINGLE;
+use backend::island;
 
 mod backend;
 mod collective;
@@ -141,19 +142,6 @@ impl Layout {
             .reconcile(client, self.observe(client).await)
             .await
     }
-}
-
-fn island() -> ClusterAccess {
-    ClusterAccess::NodeSelector(corev1::NodeSelector {
-        node_selector_terms: vec![corev1::NodeSelectorTerm {
-            match_expressions: Some(vec![corev1::NodeSelectorRequirement {
-                key: "fabric.example.com/island".into(),
-                operator: "In".into(),
-                values: Some(vec!["a".into()]),
-            }]),
-            ..default()
-        }],
-    })
 }
 
 async fn withdraw(client: kube::Client, deployment: Deployment) -> io::Result<()> {

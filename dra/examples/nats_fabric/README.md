@@ -1,0 +1,123 @@
+# Kubernetes NATS fabric
+
+Two Pods on different workers can request one shared ResourceClaim and
+exchange messages through their own TLS-protected Core NATS account.
+The [Kubernetes 1.37.0 validation results](../../../docs/validation/8i12-2026-12-22.json)
+cover both required node operations and controller-only allocation.
+
+This disposable example runs a singleton Core NATS **2.15.4** broker. To test
+the contract locally with that binary and OpenSSL on PATH, from the repo root run
+
+```sh
+K8S_OPENAPI_ENABLED_VERSION=1.37 cargo test --locked -p k8s-device-plugin-dra --example nats_fabric -- --ignored server::
+```
+
+The supervisor writes the whole config atomically, signals its own child
+and proves a fresh private control NKey works over TLS. It checks the same
+server ID on the probe, account list and complete authenticated connection
+list. Before acknowledging removal, it verifies that every session for a
+removed key has closed, even when the account remains. The loopback monitor
+never appears on the Service. Participants use only `fabric.*` and reply inboxes.
+
+## Ownership and recovery
+
+Each claim reserves one of the two slots from the
+[multi-namespace pool](../shared_fabric/multi/namespaces/README.md).
+The controller lists claims across all namespaces once per pool pass.
+It stores the worker-compatible `slot.json` and versioned `broker.json`
+together using the observed ConfigMap UID and resourceVersion. Conflicts
+require new reads. Keep the two records and observation object intact.
+
+1. Reserve Pending with a fresh ConfigMap UID and counter epoch. After the
+   matching Pending claim marker, request an empty account. Only a confirmed
+   empty account can become Active and then Ready. This lets Pods bind.
+2. Each init container checks its named claim, reservation, policy and Ready
+   marker twice. Required mode also checks the mounted CDI device identity.
+   Only init mounts the projected API token. A fresh 0600 user seed lives
+   in a memory-backed volume mounted read-only in the application. Only the
+   public key, version, Pod UID, claim UID and epoch enter init status.
+3. The controller checks the named Pods, service accounts, allocation,
+   reservation and successful init messages again before granting access.
+   Departures precede additions. The same two subjects serve all pairs.
+   Readiness requires a recent reply containing the pair, side and challenge.
+   A preStop hook leaves time to observe a revoked login with the local key.
+4. An acknowledgment identifies the broker Pod and process, slot, record
+   UID, epoch, owner, operation and exact key set. The broker verifies
+   source revisions again before publishing evidence. A controller restart
+   keeps sessions. A missing broker blocks new readiness and reuse. Confirm
+   the old Pod has stopped before recreating it from `broker.yaml`.
+   The new process starts closed, ignores old requests and requires
+   fresh enrollment. Clients retry authentication for up to two minutes.
+5. Revocation retains the old owner until account and connection removal
+   are confirmed. Even a partially activated account must be revoked.
+   The next owner waits for a fresh Idle observation. An outage can delay
+   revocation. There is no transaction across the two systems or HA failover.
+
+## Isolated installation
+
+Use a new native arm64 Kubernetes 1.37.0 disposable cluster for each mode.
+Follow the [admission prerequisites](../shared_fabric/multi/namespaces/README.md#access-and-admission).
+Use trusted Pod authors and restrict changes to DeviceClasses, claim
+templates, claims, Pods, service accounts and fixture objects. A Pod author
+can forge init status or select another service account. The overlays do
+not install admission controls. Never run the simulated controller, a second
+broker or a second controller against these records.
+
+Build from the repository root with the kubelet submodule initialized.
+Use the same image on both workers for all commands, including the broker
+and the existing required-mode node binary. No registry push is needed.
+
+```sh
+container build --arch arm64 -f dra/examples/nats_fabric/Dockerfile -t shared-fabric:local .
+```
+
+Load the image into both workers before starting. Use a private kubeconfig
+whose current context and control-plane name are `dra-fab-` followed by
+ten lowercase hex digits, with workers named `<context>-worker-1` and
+`<context>-worker-2`. Set the expected CRI image ID from both workers.
+Controller-only requires [DRAOptionalNodeOperations](../shared_fabric/README.md#controller-only-walkthrough)
+on all three nodes and omits the node DaemonSet and its grants.
+
+```sh
+export KUBECONFIG="${KUBECONFIG:?private absolute path}"
+export FABRIC_TEST_CONTEXT="${FABRIC_TEST_CONTEXT:?new disposable context}"
+export FABRIC_IMAGE_ID="${FABRIC_IMAGE_ID:?expected CRI sha256 ID}"
+export FABRIC_MODE="${FABRIC_MODE:-required}"  # or controller-only
+K8S_OPENAPI_ENABLED_VERSION=1.37 cargo test --locked -p k8s-device-plugin-dra \
+  --example nats_fabric -- --ignored --exact live::kubernetes --nocapture
+```
+
+The [Rust acceptance test](live.rs) labels workers, creates the overlay,
+records and class, generates a short-lived test CA in a private temporary
+directory and installs the server TLS Secret. It distributes only the CA
+certificate to both workload namespaces. It starts the broker before
+scaling the controller from zero to one. Inspect the rendered inputs with
+`kubectl kustomize required`, `kubectl kustomize controller-only` and
+`./workload.sh required a` from this directory. A and B share a claim name
+in different namespaces. C waits in B's namespace for A's slot.
+
+The controller can list claims cluster-wide, patch status only in the two
+dedicated namespaces and read named Pods and claims. The broker can only
+read named slots and read or update its observation. A participant can
+only get its own named claim. No component needs Secret API access or Pod
+mutation. The cluster administrator mounts the TLS Secret only in the broker.
+
+## Retirement and rollback
+
+For a manual drain, stop submissions, then delete the six workload Pods
+with the broker, workers and controller still running. Wait for deletion.
+Stop the controller with foreground deletion, delete the three claims,
+then run this from the repository root with the same private kubeconfig.
+
+```sh
+K8S_OPENAPI_ENABLED_VERSION=1.37 cargo run --locked -p k8s-device-plugin-dra \
+  --example nats_fabric -- withdraw
+```
+
+Withdrawal checks the complete claim list, challenges the current broker
+to confirm both removals, rereads both records for identity and Idle,
+then checks drain again before removing inventory. On failure retain the
+broker, RBAC and records and retry after resolving the reported problem.
+Never use the simulated withdrawal command here. After success verify no
+driver slices remain. Dispose of the isolated cluster. Roll back to the
+simulated fixture only with fresh records in a clean installation.

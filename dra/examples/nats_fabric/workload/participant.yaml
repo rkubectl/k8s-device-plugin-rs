@@ -1,0 +1,106 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: participant
+  labels:
+    app: pair-name
+spec:
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 85
+  serviceAccountName: pair-name
+  automountServiceAccountToken: false
+  securityContext:
+    runAsUser: 65532
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  affinity:
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - labelSelector:
+            matchLabels:
+              app: pair-name
+          topologyKey: kubernetes.io/hostname
+  resourceClaims:
+    - name: fabric
+      resourceClaimName: claim-name
+  volumes:
+    - name: key
+      emptyDir:
+        medium: Memory
+    - name: trust
+      configMap:
+        name: fabric-ca
+    - name: api
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token
+              expirationSeconds: 600
+          - configMap:
+              name: kube-root-ca.crt
+              items:
+                - key: ca.crt
+                  path: ca.crt
+          - downwardAPI:
+              items:
+                - path: namespace
+                  fieldRef:
+                    fieldPath: metadata.namespace
+  initContainers:
+    - name: arrive
+      image: shared-fabric:local
+      imagePullPolicy: Never
+      command: [/usr/local/bin/nats_fabric]
+      args: [arrive, node-mode]
+      securityContext: &restricted
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+      resources: &fabric
+        claims:
+          - name: fabric
+      env: &identity
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: POD_UID
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.uid
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+      volumeMounts:
+        - name: api
+          mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+          readOnly: true
+        - name: key
+          mountPath: /key
+  containers:
+    - name: participant
+      image: shared-fabric:local
+      imagePullPolicy: Never
+      command: [/usr/local/bin/nats_fabric]
+      args: [run]
+      env: *identity
+      resources: *fabric
+      securityContext: *restricted
+      volumeMounts:
+        - name: key
+          mountPath: /key
+          readOnly: true
+        - name: trust
+          mountPath: /ca
+          readOnly: true
+      readinessProbe:
+        exec:
+          command: [/usr/local/bin/nats_fabric, ready]
+        periodSeconds: 2
+        failureThreshold: 1
+      lifecycle:
+        preStop:
+          exec:
+            command: [/usr/local/bin/nats_fabric, drain]
