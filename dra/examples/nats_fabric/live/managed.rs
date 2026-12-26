@@ -298,9 +298,6 @@ impl Cluster {
                 .await
                 .contains("exchange ")
         );
-        // On 1.37 a retained terminal Pod can repeatedly regain and lose its
-        // reservation while the same claim is being allocated again. Only
-        // the test administrator removes the already counted failed attempt.
         let jobs = self.client.namespaced_k::<batchv1::Job>(SECOND);
         eventually("Job accounting for the failed requester", async || {
             let current = jobs.get(job.name).await.unwrap();
@@ -314,16 +311,8 @@ impl Cluster {
             (current.status?.failed? > 0).then_some(())
         })
         .await;
-        let params = api::DeleteParams::default().preconditions(api::Preconditions {
-            uid: failed.uid(),
-            ..default()
-        });
-        self.client
-            .pods(SECOND)
-            .delete(failed.metadata().name.as_deref().unwrap(), &params)
-            .await
-            .unwrap();
-        eprintln!("first requester timed out, removed its failed Pod and admitting the responder");
+        // Deleting the failed attempt here would hide Kubernetes #141276.
+        eprintln!("first requester timed out, retaining its Pod and admitting the responder");
         self.k(&[
             "-n",
             SECOND,
@@ -344,6 +333,13 @@ impl Cluster {
         ])
         .await;
         let pods = self.workload_pods(job).await;
+        assert!(
+            pods.iter()
+                .any(|pod| pod.metadata().uid == failed.metadata().uid
+                    && pod.metadata().deletion_timestamp.is_none()
+                    && pod.status.as_ref().and_then(|s| s.phase.as_deref()) == Some("Failed")),
+            "the failed requester must remain present through retry and completion"
+        );
         let completed = pods
             .iter()
             .find(|p| {

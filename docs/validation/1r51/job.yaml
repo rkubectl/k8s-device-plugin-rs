@@ -1,0 +1,30 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: retry
+spec:
+  completionMode: Indexed
+  completions: 1
+  parallelism: 1
+  backoffLimitPerIndex: 1
+  activeDeadlineSeconds: 90
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      resourceClaims:
+        - name: slot
+          resourceClaimName: shared
+      containers:
+        - name: retry
+          image: busybox:1.36.1
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-ec", "test \"$FAILURES\" = 1 && sleep 15 || exit 1"]
+          env:
+            - name: FAILURES
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.annotations['batch.kubernetes.io/job-index-failure-count']
+          resources:
+            claims:
+              - name: slot

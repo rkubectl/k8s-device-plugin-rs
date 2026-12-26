@@ -57,8 +57,12 @@ require new reads. Keep the two records and observation object intact.
 
 ## Managed workload membership
 
-The [Kubernetes 1.37.0 results](../../../docs/validation/2143-2026-12-26.json)
-cover both node modes and the failed attempt with a retained Job Pod.
+For the optional Indexed Job, use a kube-controller-manager with
+[Kubernetes #141276](https://github.com/kubernetes/kubernetes/pull/141276),
+included in v1.38.0. The [retry reproducer and results](../../../docs/validation/1r51/)
+explain how to check an earlier release for the fix. The original
+[v1.37.0 results](../../../docs/validation/2143-2026-12-26.json) used manual
+cleanup for the Job retry. Fixed pairs and StatefulSets need no such cleanup.
 
 The fixed pairs are the default. The optional StatefulSet installation
 allows only `fabric-set-0` through `fabric-set-2` in `fabric-example`.
@@ -116,19 +120,16 @@ lets Kubernetes retire index 1. The Job has a four-minute deadline and
 bounded retries.
 
 The acceptance test starts with one parallel slot to force a timeout.
-On Kubernetes 1.37.0 we observed repeated claim status updates while a
-failed Pod remained and the Job reacquired its claim. The Kubernetes
-[claim controller](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/controller/resourceclaim/controller.go#L754-L790)
-rechecks Pods on claim updates. A scheduled terminal Pod can still qualify
-for reservation during Pod reconciliation and lose it again during claim
-reconciliation. The fabric deliberately abandons a pending reservation
-when the claim revision changes before its marker is recorded.
+Once the Job counts the failed requester, the test admits both indexes.
+It checks that the failed Pod remains through completion and that its
+replacement uses a fresh UID and key. The fabric components have no
+permission to delete Pods.
 
-After the Job counts the failed attempt, the **test administrator**
-checks its owner and deletes that failed Pod with a UID precondition,
-then admits both indexes. This exercises fresh enrollment on retry.
-With the failed Pod retained, the Job exceeded its deadline in our test.
-The fabric components have no permission to delete Pods.
+On affected control planes the failed Pod repeatedly regains and loses
+its reservation during reacquisition. The fabric abandons a pending
+reservation when the claim revision changes before its marker is recorded.
+This can prevent binding until the Job deadline. Upgrade the claim
+controller before running the retry test.
 
 For manual retirement delete the StatefulSet and optional Job with
 foreground propagation, wait for their Pods to drain, then stop the
@@ -138,7 +139,8 @@ command. Follow the guarded retirement checks below.
 
 ## Isolated installation
 
-Use a new native arm64 Kubernetes 1.37.0 disposable cluster for each mode.
+Use a new native arm64 disposable cluster with v1.37.0 kubelets for each
+mode. For `with-job`, run the v1.38.0 control plane or a verified backport.
 Follow the [admission prerequisites](../shared_fabric/multi/namespaces/README.md#access-and-admission).
 Use trusted Pod authors and restrict changes to DeviceClasses, claim
 templates, claims, Pods, service accounts and fixture objects. A Pod author

@@ -1,0 +1,34 @@
+apiVersion: resource.k8s.io/v1
+kind: DeviceClass
+metadata:
+  name: retry.example.com
+spec:
+  selectors:
+    - cel:
+        expression: 'device.driver == "retry.example.com"'
+---
+apiVersion: resource.k8s.io/v1
+kind: ResourceSlice
+metadata:
+  name: retry.example.com
+spec:
+  driver: retry.example.com
+  pool:
+    name: retry
+    generation: 1
+    resourceSliceCount: 1
+  allNodes: true
+  skipNodeOperations: ["*"]
+  devices:
+    - name: slot
+---
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaim
+metadata:
+  name: shared
+spec:
+  devices:
+    requests:
+      - name: slot
+        exactly:
+          deviceClassName: retry.example.com
