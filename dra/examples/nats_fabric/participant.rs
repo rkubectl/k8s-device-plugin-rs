@@ -1,9 +1,14 @@
 //! Only the init container can read the API. Its public result is not a credential.
 use std::fs;
 use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::PermissionsExt as _;
 
+use camino_tempfile::NamedUtf8TempFile;
 use futures::StreamExt as _;
+use k8s_openapi::api::apps::v1 as appsv1;
+use k8s_openapi::api::batch::v1 as batchv1;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1 as metav1;
+use kube::Resource as _;
 use nkeys::KeyPair;
 use tokio::time;
 
@@ -22,43 +27,127 @@ pub(super) fn valid_key(key: &str) -> bool {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Pair {
+pub(super) enum Kind {
+    Pair,
+    StatefulSet,
+    Job,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Workloads {
+    Fixed,
+    Stateful,
+    WithJob,
+}
+
+impl Workloads {
+    pub fn configured() -> io::Result<Self> {
+        match env::var("FABRIC_WORKLOADS").as_deref() {
+            Err(env::VarError::NotPresent) => Ok(Self::Fixed),
+            Ok("stateful") => Ok(Self::Stateful),
+            Ok("with-job") => Ok(Self::WithJob),
+            _ => Err(invalid()),
+        }
+    }
+
+    fn allowed(self) -> &'static [Workload] {
+        match self {
+            Self::Fixed => &PAIRS,
+            Self::Stateful => &MANAGED[..1],
+            Self::WithJob => &MANAGED,
+        }
+    }
+
+    pub fn select(self, owner: &Owner) -> Option<Workload> {
+        self.allowed()
+            .iter()
+            .copied()
+            .find(|w| w.namespace == owner.namespace && w.claim == owner.name)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Workload {
+    pub kind: Kind,
     pub namespace: &'static str,
     pub claim: &'static str,
     pub name: &'static str,
 }
 
-pub(super) const PAIRS: [Pair; 3] = [
-    Pair {
+pub(super) const PAIRS: [Workload; 3] = [
+    Workload {
+        kind: Kind::Pair,
         namespace: FIRST,
         claim: "fabric-a",
         name: "fabric-a",
     },
-    Pair {
+    Workload {
+        kind: Kind::Pair,
         namespace: SECOND,
         claim: "fabric-a",
         name: "fabric-b",
     },
-    Pair {
+    Workload {
+        kind: Kind::Pair,
         namespace: SECOND,
         claim: "fabric-c",
         name: "fabric-c",
     },
 ];
 
-impl Pair {
+pub(super) const MANAGED: [Workload; 2] = [
+    Workload {
+        kind: Kind::StatefulSet,
+        namespace: FIRST,
+        claim: "fabric-a",
+        name: "fabric-set",
+    },
+    Workload {
+        kind: Kind::Job,
+        namespace: SECOND,
+        claim: "fabric-a",
+        name: "fabric-job",
+    },
+];
+
+impl Workload {
+    fn index(self, name: &str) -> Option<usize> {
+        let suffix = name.strip_prefix(self.name)?.strip_prefix('-')?;
+        match self.kind {
+            Kind::Pair => ["left", "right"].iter().position(|side| *side == suffix),
+            Kind::StatefulSet => ["0", "1", "2"]
+                .iter()
+                .position(|ordinal| *ordinal == suffix),
+            Kind::Job => {
+                let (index, random) = suffix.split_once('-')?;
+                if random.is_empty()
+                    || name.len() > 63
+                    || !random
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                {
+                    return None;
+                }
+                ["0", "1"].iter().position(|i| *i == index)
+            }
+        }
+    }
+
+    #[cfg(test)]
     pub fn names(self) -> [String; 2] {
         ["left", "right"].map(|side| format!("{}-{side}", self.name))
     }
 
-    fn local() -> io::Result<(Self, String)> {
+    fn local(workloads: Workloads) -> io::Result<(Self, String)> {
         let namespace = identity("POD_NAMESPACE")?;
         let name = identity("POD_NAME")?;
-        let pair = PAIRS
-            .into_iter()
-            .find(|p| p.namespace == namespace && p.names().contains(&name))
+        let workload = workloads
+            .allowed()
+            .iter()
+            .copied()
+            .find(|p| p.namespace == namespace && p.index(&name).is_some())
             .ok_or_else(invalid)?;
-        Ok((pair, name))
+        Ok((workload, name))
     }
 
     async fn claim(self, client: &kube::Client) -> io::Result<resourcev1::ResourceClaim> {
@@ -146,7 +235,7 @@ struct Arrival {
 impl Arrival {
     fn from_pod(
         pod: &corev1::Pod,
-        pair: Pair,
+        workload: Workload,
         name: &str,
         owner: &Owner,
         epoch: &str,
@@ -163,13 +252,13 @@ impl Arrival {
             || init.name != "arrive"
             || done.exit_code != 0
             || meta.name.as_deref()? != name
-            || meta.namespace.as_deref()? != pair.namespace
+            || meta.namespace.as_deref()? != workload.namespace
             || meta.deletion_timestamp.is_some()
             || !matches!(status.phase.as_deref(), Some("Pending" | "Running"))
-            || spec.service_account_name.as_deref()? != pair.name
+            || spec.service_account_name.as_deref()? != workload.name
             || spec.node_name.as_deref()?.is_empty()
             || !matches!(spec.resource_claims.as_deref(), Some([c]) if c.name == "fabric"
-                && c.resource_claim_name.as_deref() == Some(pair.claim) && c.resource_claim_template_name.is_none())
+                && c.resource_claim_name.as_deref() == Some(workload.claim) && c.resource_claim_template_name.is_none())
         {
             return None;
         }
@@ -184,42 +273,183 @@ impl Arrival {
     }
 }
 
+#[derive(Default, PartialEq)]
+pub(super) struct Roster {
+    pub keys: Members,
+    parent: Option<metav1::OwnerReference>,
+    reserved: BTreeMap<String, String>,
+}
+
+impl Workload {
+    async fn parent(self, client: &kube::Client) -> io::Result<Option<metav1::OwnerReference>> {
+        let current = |meta: &metav1::ObjectMeta| {
+            meta.namespace.as_deref() == Some(self.namespace)
+                && meta.name.as_deref() == Some(self.name)
+                && meta.uid.as_deref().is_some_and(|uid| !uid.is_empty())
+                && meta.deletion_timestamp.is_none()
+        };
+        Ok(match self.kind {
+            Kind::Pair => None,
+            Kind::StatefulSet => client
+                .namespaced_k::<appsv1::StatefulSet>(self.namespace)
+                .get_opt(self.name)
+                .await
+                .map_err(io::Error::other)?
+                .filter(|set| current(set.metadata()))
+                .and_then(|set| set.controller_owner_ref(&())),
+            Kind::Job => client
+                .namespaced_k::<batchv1::Job>(self.namespace)
+                .get_opt(self.name)
+                .await
+                .map_err(io::Error::other)?
+                .filter(|job| {
+                    current(job.metadata())
+                        && job.status.as_ref().is_none_or(|status| {
+                            status.completion_time.is_none()
+                                && !status.conditions.iter().flatten().any(|c| {
+                                    c.status == "True"
+                                        && matches!(
+                                            c.type_.as_str(),
+                                            "Failed"
+                                                | "Complete"
+                                                | "FailureTarget"
+                                                | "SuccessCriteriaMet"
+                                        )
+                                })
+                        })
+                })
+                .and_then(|job| job.controller_owner_ref(&())),
+        })
+    }
+
+    fn reservations(
+        self,
+        claim: &resourcev1::ResourceClaim,
+    ) -> io::Result<BTreeMap<String, String>> {
+        let refs = claim
+            .status
+            .as_ref()
+            .and_then(|s| s.reserved_for.as_deref())
+            .unwrap_or_default();
+        // Kubernetes v1.37 ResourceClaimStatus limits reservations to 256.
+        if refs.len() > 256 {
+            return Err(invalid());
+        }
+        let mut names = BTreeMap::new();
+        let mut uids = BTreeSet::new();
+        let mut ambiguous = BTreeSet::new();
+        for r in refs {
+            if !r.api_group.as_deref().unwrap_or_default().is_empty()
+                || r.resource != "pods"
+                || r.uid.is_empty()
+                || self.index(&r.name).is_none()
+            {
+                continue;
+            }
+            if !uids.insert(&r.uid) {
+                ambiguous.insert(&r.uid);
+            }
+            if names.insert(r.name.clone(), r.uid.clone()).is_some() {
+                ambiguous.insert(&r.uid);
+            }
+        }
+        names.retain(|_, uid| !ambiguous.contains(uid));
+        Ok(names)
+    }
+
+    fn controls(self, parent: &metav1::OwnerReference, pod: &corev1::Pod, index: usize) -> bool {
+        let mut controllers = pod
+            .owner_references()
+            .iter()
+            .filter(|r| r.controller == Some(true));
+        let Some(owner) = controllers.next() else {
+            return false;
+        };
+        controllers.next().is_none()
+            && owner.uid == parent.uid
+            && owner.kind == parent.kind
+            && owner.api_version == parent.api_version
+            && owner.name == parent.name
+            && (!matches!(self.kind, Kind::Job)
+                || pod
+                    .annotations()
+                    .get("batch.kubernetes.io/job-completion-index")
+                    == Some(&index.to_string()))
+    }
+
+    async fn roster(
+        self,
+        client: &kube::Client,
+        claim: &resourcev1::ResourceClaim,
+        owner: &Owner,
+        epoch: &str,
+    ) -> io::Result<Roster> {
+        let reserved = self.reservations(claim)?;
+        if reserved.is_empty() {
+            return Ok(default());
+        }
+        let parent = self.parent(client).await?;
+        if !matches!(self.kind, Kind::Pair) && parent.is_none() {
+            return Ok(default());
+        }
+        let pods = client.pods(self.namespace);
+        let mut arrivals = BTreeMap::new();
+        // Serialize reads and never enroll two attempts for the same index.
+        for (name, uid) in &reserved {
+            let Some(pod) = pods.get_opt(name).await.map_err(io::Error::other)? else {
+                continue;
+            };
+            let index = self.index(name).ok_or_else(invalid)?;
+            if pod.metadata().uid.as_ref() != Some(uid)
+                || parent
+                    .as_ref()
+                    .is_some_and(|p| !self.controls(p, &pod, index))
+            {
+                continue;
+            }
+            if let Some(arrival) = Arrival::from_pod(&pod, self, name, owner, epoch) {
+                arrivals
+                    .entry(index)
+                    .and_modify(|a| *a = None)
+                    .or_insert(Some(arrival));
+            }
+        }
+        let keys = arrivals
+            .into_values()
+            .flatten()
+            .map(|a| (a.pod_uid, a.key))
+            .collect();
+        Ok(Roster {
+            keys,
+            parent,
+            reserved,
+        })
+    }
+}
+
 pub(super) async fn members(
     client: &kube::Client,
-    backend: &Backend<'_>,
+    record: &Record<'_>,
     owner: &Owner,
-) -> io::Result<Members> {
-    let mut keys = Members::new();
-    let Some(pair) = PAIRS
-        .into_iter()
-        .find(|p| p.namespace == owner.namespace && p.claim == owner.name)
-    else {
-        return Ok(keys);
+) -> io::Result<Roster> {
+    let Some(workload) = record.workloads.select(owner) else {
+        return Ok(default());
     };
     let Some(claim) = client
-        .resource_claims(pair.namespace)
-        .get_opt(pair.claim)
+        .resource_claims(workload.namespace)
+        .get_opt(workload.claim)
         .await
         .map_err(io::Error::other)?
     else {
-        return Ok(keys);
+        return Ok(default());
     };
+    let backend = &record.backend;
     if !backend.slot.ready(&claim, backend)? {
-        return Ok(keys);
+        return Ok(default());
     }
-    let pods = client.pods(pair.namespace);
-    let [left, right] = pair.names();
-    let (a, b) =
-        tokio::try_join!(pods.get_opt(&left), pods.get_opt(&right)).map_err(io::Error::other)?;
-    for (name, pod) in [(left, a), (right, b)] {
-        if let Some(pod) = pod
-            && let Some(arrival) = Arrival::from_pod(&pod, pair, &name, owner, backend.epoch())
-            && reserved(&claim, &name, &arrival.pod_uid)
-        {
-            keys.insert(arrival.pod_uid, arrival.key);
-        }
-    }
-    Ok(keys)
+    workload
+        .roster(client, &claim, owner, backend.epoch())
+        .await
 }
 
 // DeviceMetadata is a CDI file outside the REST schema.
@@ -246,31 +476,32 @@ fn mount(bytes: &[u8], owner: &Owner, device: &str) -> io::Result<()> {
 
 fn generate(path: &Utf8Path) -> io::Result<String> {
     let key = KeyPair::new_user();
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
+    // Init can retry in the same emptyDir. Never follow a previous path or expose a partial seed.
+    let mut file = NamedUtf8TempFile::new_in(path.parent().ok_or_else(invalid)?)?;
+    file.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o600))?;
     file.write_all(key.seed().map_err(|_| invalid())?.as_bytes())?;
+    file.persist(path).map_err(io::Error::other)?;
     Ok(key.public_key())
 }
 
 pub(super) async fn arrive(client: &kube::Client, mode: NodeOperations) -> io::Result<()> {
-    let (pair, name) = Pair::local()?;
+    let workloads = Workloads::configured()?;
+    let (workload, name) = Workload::local(workloads)?;
     let pod_uid = identity("POD_UID")?;
-    let pool = pool(mode)?;
-    let claim = pair.claim(client).await?;
-    let before = pair.current(&pool, &claim, &name, &pod_uid)?;
+    let pool = Installation::new(workloads, mode)?.pool;
+    let claim = workload.claim(client).await?;
+    let before = workload.current(&pool, &claim, &name, &pod_uid)?;
     if mode == NodeOperations::Required {
         let path = format!(
             "/var/run/kubernetes.io/dra-device-attributes/resourceclaims/{}/fabric/{DRIVER}-metadata.json",
-            pair.claim
+            workload.claim
         );
         mount(&fs::read(path)?, &before.0, &before.1)?;
     }
     let key = generate(Utf8Path::new(SEED))?;
-    let latest = pair.claim(client).await?;
-    if before != pair.current(&pool, &latest, &name, &pod_uid)?
+    let latest = workload.claim(client).await?;
+    if before != workload.current(&pool, &latest, &name, &pod_uid)?
         || latest.allocation() != claim.allocation()
     {
         return Err(invalid());
@@ -290,7 +521,11 @@ pub(super) async fn arrive(client: &kube::Client, mode: NodeOperations) -> io::R
 }
 
 pub(super) fn ready() -> io::Result<()> {
-    if fs::metadata(READY)?
+    recent(Utf8Path::new(READY))
+}
+
+fn recent(path: &Utf8Path) -> io::Result<()> {
+    if fs::metadata(path)?
         .modified()?
         .elapsed()
         .map_err(io::Error::other)?
@@ -301,7 +536,9 @@ pub(super) fn ready() -> io::Result<()> {
     Ok(())
 }
 
-async fn exchange(client: &async_nats::Client, pair: Pair, name: &str) -> io::Result<()> {
+mod peer;
+
+async fn exchange(client: &async_nats::Client, workload: Workload, name: &str) -> io::Result<()> {
     let (local, remote) = if name.ends_with("-left") {
         ("left", "right")
     } else {
@@ -316,7 +553,7 @@ async fn exchange(client: &async_nats::Client, pair: Pair, name: &str) -> io::Re
         while let Some(message) = sub.next().await {
             let reply = message.reply.ok_or_else(invalid)?;
             let challenge = std::str::from_utf8(&message.payload).map_err(|_| invalid())?;
-            let response = format!("{} {local} {challenge}", pair.name);
+            let response = format!("{} {local} {challenge}", workload.name);
             client
                 .publish(reply, response.into())
                 .await
@@ -332,7 +569,7 @@ async fn exchange(client: &async_nats::Client, pair: Pair, name: &str) -> io::Re
                 .await;
             match result {
                 Ok(reply) => {
-                    if reply.payload != format!("{} {remote} {challenge}", pair.name) {
+                    if reply.payload != format!("{} {remote} {challenge}", workload.name) {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
                             "unexpected responder",
@@ -341,12 +578,12 @@ async fn exchange(client: &async_nats::Client, pair: Pair, name: &str) -> io::Re
                     fs::write(READY, &challenge)?;
                     println!(
                         "exchange {} {} {challenge}",
-                        pair.name,
+                        workload.name,
                         client.server_info().client_id
                     );
                 }
                 Err(error) if error.kind() == async_nats::RequestErrorKind::NoResponders => {
-                    println!("isolated {}", pair.name);
+                    println!("isolated {}", workload.name);
                 }
                 Err(_) => return Err(invalid()),
             }
@@ -360,7 +597,7 @@ async fn exchange(client: &async_nats::Client, pair: Pair, name: &str) -> io::Re
 }
 
 pub(super) async fn run() -> io::Result<()> {
-    let (pair, name) = Pair::local()?;
+    let (workload, name) = Workload::local(Workloads::configured()?)?;
     let seed = fs::read_to_string(SEED)?;
     let mut joined = false;
     loop {
@@ -386,10 +623,19 @@ pub(super) async fn run() -> io::Result<()> {
         let client = client?;
         let _ = fs::remove_file(DENIED);
         joined = true;
-        if let Err(error) = exchange(&client, pair, &name).await
-            && error.kind() == io::ErrorKind::InvalidData
-        {
-            return Err(error);
+        let result = match workload.kind {
+            Kind::Pair => exchange(&client, workload, &name).await,
+            Kind::StatefulSet | Kind::Job => peer::exchange(&client, workload, &name).await,
+        };
+        match result {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if matches!(workload.kind, Kind::Job)
+                    || error.kind() == io::ErrorKind::InvalidData =>
+            {
+                return Err(error);
+            }
+            Err(_) => {}
         }
         let _ = fs::remove_file(READY);
         time::sleep(TICK).await;

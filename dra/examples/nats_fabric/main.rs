@@ -29,6 +29,7 @@ use k8s_device_plugin_dra_fabric::State;
 use backend::Backend;
 use backend::PAIR;
 use backend::SYSTEM;
+use participant::Workloads;
 use protocol::Observation;
 use protocol::Policy;
 use protocol::Record;
@@ -74,21 +75,31 @@ fn options(seed: String, ca: &Utf8Path) -> async_nats::ConnectOptions {
         .max_reconnects(1)
 }
 
-fn pool(mode: NodeOperations) -> io::Result<FabricPool> {
-    let devices = PAIR
-        .into_iter()
-        .map(|binding| binding.device.parse())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(io::Error::other)?;
-    FabricPool::new(
-        DRIVER.parse().map_err(io::Error::other)?,
-        POOL.parse().map_err(io::Error::other)?,
-        devices,
-        FIRST,
-        "fabric",
-        mode,
-    )?
-    .with_namespace(SECOND)
+struct Installation {
+    workloads: Workloads,
+    pool: FabricPool,
+}
+
+impl Installation {
+    fn new(workloads: Workloads, mode: NodeOperations) -> io::Result<Self> {
+        let devices = PAIR
+            .into_iter()
+            .map(|binding| binding.device.parse())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(io::Error::other)?;
+        let mut pool = FabricPool::new(
+            DRIVER.parse().map_err(io::Error::other)?,
+            POOL.parse().map_err(io::Error::other)?,
+            devices,
+            FIRST,
+            "fabric",
+            mode,
+        )?;
+        if workloads != Workloads::Stateful {
+            pool = pool.with_namespace(SECOND)?;
+        }
+        Ok(Self { workloads, pool })
+    }
 }
 
 fn identity(key: &str) -> io::Result<String> {

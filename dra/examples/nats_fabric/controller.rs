@@ -56,8 +56,11 @@ impl FabricSnapshot for Snapshot<'_> {
     }
 }
 
-pub(super) async fn reconcile(client: &kube::Client, pool: &FabricPool) -> io::Result<()> {
-    let records = Record::read(client, pool).await?;
+pub(super) async fn reconcile(
+    client: &kube::Client,
+    installation: &Installation,
+) -> io::Result<()> {
+    let records = Record::read(client, installation).await?;
     let observation = Observation::current(client).await?;
     let mut snapshots = BTreeMap::new();
     for (device, record) in records {
@@ -88,15 +91,15 @@ pub(super) async fn reconcile(client: &kube::Client, pool: &FabricPool) -> io::R
         };
         snapshots.insert(device, observed);
     }
-    let result = pool.reconcile(client, snapshots).await;
-    membership(client, pool, &observation, result.is_ok()).await?;
+    let result = installation.pool.reconcile(client, snapshots).await;
+    membership(client, installation, &observation, result.is_ok()).await?;
     result
 }
 
 async fn arrivals(
     client: &kube::Client,
     records: &BTreeMap<DeviceName, Record<'_>>,
-) -> io::Result<BTreeMap<DeviceName, Members>> {
+) -> io::Result<BTreeMap<DeviceName, participant::Roster>> {
     let mut groups = BTreeMap::new();
     let mut seen = BTreeSet::new();
     let mut duplicate = BTreeSet::new();
@@ -104,8 +107,8 @@ async fn arrivals(
         if let Some(Policy::Open(_)) = record.policy()
             && let State::Active(owner) = record.backend.state()
         {
-            let members = participant::members(client, &record.backend, owner).await?;
-            for key in members.values() {
+            let members = participant::members(client, record, owner).await?;
+            for key in members.keys.values() {
                 if !seen.insert(key.clone()) {
                     duplicate.insert(key.clone());
                 }
@@ -114,18 +117,18 @@ async fn arrivals(
         }
     }
     for members in groups.values_mut() {
-        members.retain(|_, key| !duplicate.contains(key));
+        members.keys.retain(|_, key| !duplicate.contains(key));
     }
     Ok(groups)
 }
 
 async fn membership(
     client: &kube::Client,
-    pool: &FabricPool,
+    installation: &Installation,
     observation: &Observation,
     allow: bool,
 ) -> io::Result<()> {
-    let records = Record::read(client, pool).await?;
+    let records = Record::read(client, installation).await?;
     let eligible = arrivals(client, &records).await?;
     // Commit removals first, even if an unrelated claim blocks new grants.
     let mut changes = BTreeMap::new();
@@ -138,7 +141,7 @@ async fn membership(
             continue;
         }
         let mut retained = existing.clone();
-        retained.retain(|uid, key| members.get(uid) == Some(key));
+        retained.retain(|uid, key| members.keys.get(uid) == Some(key));
         if retained != *existing {
             changes.insert(device.clone(), retained);
         }
@@ -149,15 +152,15 @@ async fn membership(
             if !observation.confirms(record) {
                 return Ok(());
             }
-            if !matches!(record.policy(), Some(Policy::Open(current)) if current == members) {
-                changes.insert(device.clone(), members.clone());
+            if !matches!(record.policy(), Some(Policy::Open(current)) if current == &members.keys) {
+                changes.insert(device.clone(), members.keys.clone());
             }
         }
     }
     if changes.is_empty() {
         return Ok(());
     }
-    let latest = Record::read(client, pool).await?;
+    let latest = Record::read(client, installation).await?;
     if !Record::unchanged(&records, &latest)
         || arrivals(client, &latest).await? != eligible
         || Observation::current(client).await?.instance != observation.instance
@@ -175,9 +178,10 @@ async fn membership(
 }
 
 pub(super) async fn run(client: kube::Client, mode: NodeOperations) -> io::Result<()> {
-    let pool = pool(mode)?;
-    Record::read(&client, &pool).await?;
-    let publication = pool
+    let installation = Installation::new(Workloads::configured()?, mode)?;
+    Record::read(&client, &installation).await?;
+    let publication = installation
+        .pool
         .publisher(client.clone(), WRITER, backend::island())
         .map_err(io::Error::other)?;
     if mode == NodeOperations::SkipAll {
@@ -187,7 +191,7 @@ pub(super) async fn run(client: kube::Client, mode: NodeOperations) -> io::Resul
         () = publication.run(None) => Err(io::Error::other("publisher exited")),
         result = async {
             loop {
-                if let Err(error) = Box::pin(reconcile(&client, &pool)).await {
+                if let Err(error) = Box::pin(reconcile(&client, &installation)).await {
                     tracing::warn!(%error, "retrying fabric reconciliation");
                 }
                 time::sleep(TICK).await;
@@ -197,10 +201,10 @@ pub(super) async fn run(client: kube::Client, mode: NodeOperations) -> io::Resul
 }
 
 pub(super) async fn withdraw(client: kube::Client) -> io::Result<()> {
-    let pool = pool(NodeOperations::Required)?;
+    let installation = Installation::new(Workloads::configured()?, NodeOperations::Required)?;
     let start = Observation::current(&client).await?;
-    let records = Record::read(&client, &pool).await?;
-    pool.ensure_drained(&client).await?;
+    let records = Record::read(&client, &installation).await?;
+    installation.pool.ensure_drained(&client).await?;
     let challenge = nonce()?;
     for record in records.into_values() {
         if !start.matches(&record) {
@@ -216,7 +220,7 @@ pub(super) async fn withdraw(client: kube::Client) -> io::Result<()> {
             if observation.instance != start.instance {
                 return Err(invalid());
             }
-            let records = Record::read(&client, &pool).await?;
+            let records = Record::read(&client, &installation).await?;
             if records
                 .values()
                 .all(|r| observation.challenge(r, &challenge))
@@ -235,7 +239,7 @@ pub(super) async fn withdraw(client: kube::Client) -> io::Result<()> {
     .await
     .map_err(io::Error::other)??;
     let mut idle = BTreeMap::new();
-    for (device, record) in Record::read(&client, &pool).await? {
+    for (device, record) in Record::read(&client, &installation).await? {
         if !start.matches(&record) || matches!(record.policy(), Some(Policy::Open(_))) {
             return Err(invalid());
         }
@@ -244,5 +248,8 @@ pub(super) async fn withdraw(client: kube::Client) -> io::Result<()> {
     if Observation::current(&client).await?.instance != start.instance {
         return Err(invalid());
     }
-    pool.withdraw(client.clone(), WRITER, &idle).await
+    installation
+        .pool
+        .withdraw(client.clone(), WRITER, &idle)
+        .await
 }

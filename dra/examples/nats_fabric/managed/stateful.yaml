@@ -1,0 +1,40 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: fabric-set
+  namespace: fabric-example
+spec:
+  clusterIP: None
+  selector:
+    app: fabric-set
+  ports:
+    - name: identity
+      port: 4222
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: fabric-set
+  namespace: fabric-example
+spec:
+  serviceName: fabric-set
+  podManagementPolicy: Parallel
+  replicas: 2
+  selector:
+    matchLabels:
+      app: fabric-set
+  template:
+    metadata:
+      labels:
+        app: fabric-set
+    spec:
+      restartPolicy: Always
+      topologySpreadConstraints:
+        - maxSkew: 1
+          minDomains: 2
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          labelSelector:
+            matchLabels:
+              app: fabric-set

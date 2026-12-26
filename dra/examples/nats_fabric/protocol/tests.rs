@@ -79,14 +79,14 @@ fn with_request(mut object: corev1::ConfigMap, request: Request) -> corev1::Conf
 #[tokio::test]
 async fn incomplete_replaced_and_inconsistent_records_fail_closed() {
     let (client, _) = mock_kube_client();
-    let pool = pool(NodeOperations::Required).unwrap();
+    let pool = Installation::new(Workloads::Fixed, NodeOperations::Required)
+        .unwrap()
+        .pool;
     let decode = |map| {
-        Record::decode(Backend::from_map(
-            &client,
-            PAIR[0],
-            pool.slot(SLOT).unwrap(),
-            map,
-        )?)
+        Record::decode(
+            Workloads::Fixed,
+            Backend::from_map(&client, PAIR[0], pool.slot(SLOT).unwrap(), map)?,
+        )
     };
     let active = map(&State::Active(owner_a()), 1);
     assert!(decode(active.clone()).is_err());
@@ -124,10 +124,13 @@ async fn incomplete_replaced_and_inconsistent_records_fail_closed() {
 #[tokio::test]
 async fn exact_confirmation_survives_retry_but_never_crosses_incarnations() {
     let (client, _) = mock_kube_client();
-    let pool = pool(NodeOperations::Required).unwrap();
+    let pool = Installation::new(Workloads::Fixed, NodeOperations::Required)
+        .unwrap()
+        .pool;
     let decode = |request| {
         let object = with_request(map(&State::Active(owner_a()), 1), request);
         Record::decode(
+            Workloads::Fixed,
             Backend::from_map(&client, PAIR[0], pool.slot(SLOT).unwrap(), object).unwrap(),
         )
         .unwrap()
@@ -166,7 +169,9 @@ async fn exact_confirmation_survives_retry_but_never_crosses_incarnations() {
 async fn conditional_update_cannot_retry_a_stale_release_or_lose_intent() {
     for outcome in ["conflict", "replaced", "lost-intent", "success"] {
         let (client, mut api) = mock_kube_client();
-        let pool = pool(NodeOperations::Required).unwrap();
+        let pool = Installation::new(Workloads::Fixed, NodeOperations::Required)
+            .unwrap()
+            .pool;
         let pending = State::Pending {
             owner: owner_a(),
             revision: "claim-rv".into(),
@@ -175,7 +180,7 @@ async fn conditional_update_cannot_retry_a_stale_release_or_lose_intent() {
         let backend =
             Backend::from_map(&client, PAIR[0], pool.slot(SLOT).unwrap(), object.clone()).unwrap();
         let observed = observation();
-        let update = Record::decode(backend).unwrap().issue(
+        let update = Record::decode(Workloads::Fixed, backend).unwrap().issue(
             &observed.instance,
             Policy::Revoke,
             "remove".into(),
@@ -225,6 +230,7 @@ async fn conditional_update_cannot_retry_a_stale_release_or_lose_intent() {
 
 // Each pass creates a new controller client. Only persisted API objects survive.
 struct Fixture {
+    change_reservation: bool,
     maps: [corev1::ConfigMap; 2],
     claim: resourcev1::ResourceClaim,
     observed: Observation,
@@ -252,6 +258,7 @@ impl Fixture {
         result.binding_conditions = Some(vec!["fabric.example.com/Ready".into()]);
         result.binding_failure_conditions = Some(vec!["fabric.example.com/Failed".into()]);
         Self {
+            change_reservation: false,
             maps: [map(&State::Idle, 0), other],
             claim,
             observed,
@@ -279,11 +286,12 @@ impl Fixture {
     async fn pass(&mut self) -> io::Result<()> {
         let (client, mut api) = mock_kube_client();
         let run = async move {
-            let pool = pool(NodeOperations::Required)?;
+            let pool = Installation::new(Workloads::Fixed, NodeOperations::Required)?;
             controller::reconcile(&client, &pool).await
         };
         let serve = async {
             let mut listed = false;
+            let mut claim_reads = 0;
             while let Some((request, send)) = api.next_request().await {
                 let path = request.uri().path().to_owned();
                 let data = match *request.method() {
@@ -297,6 +305,16 @@ impl Fixture {
                         })
                     }
                     http::Method::GET if path.ends_with("/resourceclaims/fabric-a") => {
+                        claim_reads += 1;
+                        if self.change_reservation && claim_reads == 2 {
+                            self.claim.status.as_mut().unwrap().reserved_for =
+                                Some(vec![resourcev1::ResourceClaimConsumerReference {
+                                    name: "fabric-a-left".into(),
+                                    uid: "new".into(),
+                                    resource: "pods".into(),
+                                    ..default()
+                                }]);
+                        }
                         json::to_vec(&self.claim)
                     }
                     http::Method::GET if path.contains("/pods/fabric-a-") => {
@@ -463,7 +481,9 @@ async fn interrupted_activation_revokes_before_same_uid_can_reacquire() {
 #[tokio::test]
 async fn concurrent_peer_update_invalidates_the_whole_reload() {
     let (client, _) = mock_kube_client();
-    let pool = pool(NodeOperations::Required).unwrap();
+    let pool = Installation::new(Workloads::Fixed, NodeOperations::Required)
+        .unwrap()
+        .pool;
     let decode = |maps: [corev1::ConfigMap; 2]| {
         PAIR.into_iter()
             .zip(maps)
@@ -472,7 +492,7 @@ async fn concurrent_peer_update_invalidates_the_whole_reload() {
                 let backend = Backend::from_map(&client, binding, slot, map).unwrap();
                 (
                     binding.device.parse().unwrap(),
-                    Record::decode(backend).unwrap(),
+                    Record::decode(Workloads::Fixed, backend).unwrap(),
                 )
             })
             .collect::<BTreeMap<_, _>>()
@@ -485,4 +505,86 @@ async fn concurrent_peer_update_invalidates_the_whole_reload() {
     maps[1].metadata_mut().resource_version = Some("42".into());
     maps[1].metadata_mut().uid = Some("replacement".into());
     assert!(!Record::unchanged(&before, &decode(maps)));
+}
+
+#[tokio::test]
+async fn membership_limit_matches_the_selected_installation_on_read_and_write() {
+    let (client, _) = mock_kube_client();
+    let layout = Installation::new(Workloads::WithJob, NodeOperations::Required).unwrap();
+    let state = State::Active(owner_a());
+    let keys = (0..3)
+        .map(|n| (n.to_string(), nkeys::KeyPair::new_user().public_key()))
+        .collect::<Members>();
+    let open = Policy::Open(keys.clone());
+    let record = with_request(map(&state, 1), request(open.clone()));
+    for mode in [Workloads::Fixed, Workloads::Stateful, Workloads::WithJob] {
+        let backend = Backend::from_map(
+            &client,
+            PAIR[0],
+            layout.pool.slot(SLOT).unwrap(),
+            record.clone(),
+        )
+        .unwrap();
+        let allowed = mode != Workloads::Fixed;
+        assert_eq!(Record::decode(mode, backend).is_ok(), allowed);
+        assert_eq!(open.validate(mode, &state).is_ok(), allowed);
+    }
+    let mut job = owner_a();
+    job.namespace = SECOND.into();
+    assert!(
+        open.validate(Workloads::WithJob, &State::Active(job))
+            .is_err()
+    );
+    let mut too_many = keys;
+    too_many.insert("fourth".into(), nkeys::KeyPair::new_user().public_key());
+    assert!(
+        Policy::Open(too_many)
+            .validate(Workloads::Stateful, &state)
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn empty_membership_keeps_ready_until_actual_deallocation() {
+    let mut fixture = Fixture::new();
+    fixture.pass().await.unwrap();
+    fixture.pass().await.unwrap();
+    assert!(fixture.pass().await.is_err());
+    fixture.confirm();
+    fixture.pass().await.unwrap();
+    fixture.pass().await.unwrap();
+    let ready = fixture.claim.device_statuses().unwrap().to_vec();
+    let active = fixture.intent();
+    assert_eq!(active.policy, Policy::Open(default()));
+    let mut grants = active.clone();
+    grants.policy = Policy::Open(Members::from([(
+        "departed".into(),
+        nkeys::KeyPair::new_user().public_key(),
+    )]));
+    fixture.maps[0] = with_request(fixture.maps[0].clone(), grants);
+    fixture.confirm();
+    let before = fixture.maps.clone();
+    fixture.change_reservation = true;
+    assert!(fixture.pass().await.is_err());
+    assert_eq!(fixture.maps, before);
+    fixture.change_reservation = false;
+    fixture.pass().await.unwrap();
+    assert_eq!(fixture.intent().policy, Policy::Open(default()));
+    assert_eq!(fixture.intent().epoch, active.epoch);
+    fixture.confirm();
+    fixture.pass().await.unwrap();
+    assert_eq!(fixture.claim.device_statuses().unwrap(), ready);
+    fixture.claim.status = None;
+    assert!(fixture.pass().await.is_err());
+    assert_eq!(fixture.intent().policy, Policy::Revoke);
+    fixture.claim = Fixture::new().claim;
+    assert!(fixture.pass().await.is_err());
+    assert!(matches!(fixture.state(), State::Active(_)));
+    fixture.confirm();
+    fixture.pass().await.unwrap();
+    assert_eq!(fixture.state(), State::Idle);
+    fixture.pass().await.unwrap();
+    fixture.pass().await.unwrap();
+    assert!(fixture.pass().await.is_err());
+    assert_ne!(fixture.intent().epoch, active.epoch);
 }

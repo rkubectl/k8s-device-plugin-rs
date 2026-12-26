@@ -1,0 +1,103 @@
+{
+  "task": "k8s-device-plugin-rs-2143",
+  "date": "2026-12-26",
+  "scope": "Fixed pairs and managed StatefulSet with optional Indexed Job on separate disposable two-worker clusters.",
+  "environment": {
+    "kubernetes": "v1.37.0",
+    "container": "1.8.0",
+    "helper": "1.8.0-k8s-versioned (7b8465d)",
+    "architecture": "arm64",
+    "rosetta": false,
+    "sharedImageStore": false,
+    "workersPerCluster": 2
+  },
+  "build": {
+    "date": "2026-12-23",
+    "context": "Archive of 2f171d7 with the updated NATS example and pinned kubelet submodule. The release sources match the implementation in this change. The host-only managed acceptance test was added separately.",
+    "command": "container build --arch arm64 -f dra/examples/nats_fabric/Dockerfile -t shared-fabric:local .",
+    "dockerfileBlob": "de609f1cfe5d46e7f0e3eacabd1553498ff5ca8c",
+    "kubeletSubmodule": "98912ce841e56c346b0e9a086eee5ee6c2764832",
+    "cargoLockBlob": "072ce215e7fd0d5b906e187a32216a028056ca45",
+    "profile": "release",
+    "schema": "1.37",
+    "natsServer": "2.15.4",
+    "archiveSha256": "9672a4671da2ab97ed13af77ee9654da01c6a617aee598a2d95379c1be6f1ca6",
+    "index": "sha256:f24ee6c963142021d2d7924ec9fbf30cfbd0598aaf5706fe9e02107fbacb4722",
+    "manifest": "sha256:6d51f72f36290b7aeaf3b882fb9eb0f2c016d2cfc3c118674af228b696e71475",
+    "criImageId": "sha256:0c74b2e70d7f6abf74b8a53362787b573fbbd784ed112595c866be60eb7a8ca0",
+    "binarySha256": "b7878cdbec701eadd939a07d3a9d83b92cf6361bd968db58128e3a1aaaa5926e"
+  },
+  "infrastructure": "A temporary adapter used the profile and image lifecycle in dra/hack/validate-shared-fabric.py and invoked the compiled Rust tests. Each run checked the same unmodified archive's config digest on both workers.",
+  "runs": [
+    {
+      "test": "live::kubernetes",
+      "mode": "required",
+      "profile": "dra-fab-fc450190bd",
+      "date": "2026-12-23",
+      "seconds": 285.8,
+      "nodePlugins": 2,
+      "authorizationChecks": 32,
+      "remainingSlices": 0,
+      "passed": true,
+      "profileRemoved": true
+    },
+    {
+      "test": "live::kubernetes",
+      "mode": "controller-only",
+      "profile": "dra-fab-bf69a44793",
+      "date": "2026-12-23",
+      "seconds": 240.2,
+      "nodePlugins": 0,
+      "authorizationChecks": 32,
+      "remainingSlices": 0,
+      "passed": true,
+      "profileRemoved": true
+    },
+    {
+      "test": "live::managed::kubernetes",
+      "mode": "required",
+      "profile": "dra-fab-266f639746",
+      "date": "2026-12-26",
+      "seconds": 250.48,
+      "nodePlugins": 2,
+      "authorizationChecks": 21,
+      "remainingSlices": 0,
+      "passed": true,
+      "profileRemoved": true
+    },
+    {
+      "test": "live::managed::kubernetes",
+      "mode": "controller-only",
+      "profile": "dra-fab-0627991ebc",
+      "date": "2026-12-26",
+      "seconds": 268.76,
+      "nodePlugins": 0,
+      "authorizationChecks": 21,
+      "remainingSlices": 0,
+      "passed": true,
+      "profileRemoved": true
+    }
+  ],
+  "initialAttempt": {
+    "date": "2026-12-26",
+    "profile": "dra-fab-2523e762f4",
+    "mode": "required",
+    "passed": false,
+    "profileRemoved": true,
+    "followUp": "k8s-device-plugin-rs-1r51",
+    "result": "The Job exceeded its deadline while the failed requester Pod was retained. Repeated kube-controller-manager status writes changed the claim revision before the Pending marker was established. The replacement Pods were not granted access."
+  },
+  "limitations": [
+    "The retry check uses an administrator to remove the counted failed Pod with a UID precondition. Fabric components have no Pod writes. This does not demonstrate automatic retry with retained failed Pods.",
+    "The StatefulSet-only overlays were rendered and checked locally. Live managed runs enabled the separate Job namespace.",
+    "These checks exercise a trusted NATS example on Kubernetes 1.37.0. They do not qualify physical hardware, high availability or admission controls."
+  ],
+  "checks": [
+    "Fixed pairs exchanged TLS challenges across workers, kept sessions across a controller restart and survived broker replacement. Revocation blocked a stale login and a waiting claim acquired a released slot under a new epoch.",
+    "Each managed run checked ordinal and workload GET permissions and denials. The Job option enabled Pod GET only in its dedicated namespace beyond the named StatefulSet and broker Pods. The controller could not list, watch or mutate Pods.",
+    "A lone StatefulSet Pod enrolled without application readiness. Scaling to two, then three, then two preserved the allocation, Ready timestamp and surviving connection IDs. Restart and same-name Pod replacement retained the unaffected sessions.",
+    "A sole Job requester enrolled, timed out without receiving a cross-account reply, and failed. The administrator checked the Job owner UID and failure count and deleted that attempt with its Pod UID precondition. The new attempt used a different UID and key, exchanged a challenge across workers and completed the Job.",
+    "After Job completion the StatefulSet kept its connections. Scaling to one expired peer readiness. Scaling to zero removed grants. Withdrawal blocked while claims remained and ended with idle slots and no slices after drain."
+  ],
+  "cleanup": "The original 14 profiles, VM and builder states, image names and digests, kubeconfig checksum and current context, system properties and bundled plugin checksums matched the baseline after all runs, including the failed attempt."
+}

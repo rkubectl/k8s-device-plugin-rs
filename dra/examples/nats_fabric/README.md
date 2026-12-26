@@ -55,6 +55,87 @@ require new reads. Keep the two records and observation object intact.
    The next owner waits for a fresh Idle observation. An outage can delay
    revocation. There is no transaction across the two systems or HA failover.
 
+## Managed workload membership
+
+The [Kubernetes 1.37.0 results](../../../docs/validation/2143-2026-12-26.json)
+cover both node modes and the failed attempt with a retained Job Pod.
+
+The fixed pairs are the default. The optional StatefulSet installation
+allows only `fabric-set-0` through `fabric-set-2` in `fabric-example`.
+The separate Job option adds `fabric-job` in `fabric-second`. Both use
+their own named `fabric-a` claim and a service account named after the
+workload. Enabling the Job gives the controller GET access to **any known
+Pod name in that dedicated namespace**. Kubernetes RBAC cannot match
+generated names by prefix. Neither option grants Pod list, watch or write.
+
+The controller checks only candidates from the named claim's live
+reservations. It verifies the controlling workload UID, Pod UID, service
+account, successful init, key and Ready allocation before granting access.
+Use trusted workload authors and restrict parent and Pod mutations.
+Owner references and termination messages are insufficient to authenticate
+an untrusted author. A failed API read defers a change until a fresh pass.
+
+A membership change keeps the Ready transition time and allocation epoch.
+Scaling to zero revokes every key. While the claim remains allocated the
+empty account still belongs to that claim. After actual deallocation,
+the broker must confirm revocation before reuse, even for the same UID.
+
+### Running the managed example
+
+Use a new cluster and the same release image as in the isolated installation
+below. The managed acceptance test needs Mike Farah's yq v4 and kubectl on
+the host. Set the same private kubeconfig, context, image ID and node mode.
+From the repository root run
+
+```sh
+FABRIC_WORKLOADS=stateful K8S_OPENAPI_ENABLED_VERSION=1.37 \
+  cargo test --locked -p k8s-device-plugin-dra --example nats_fabric \
+  -- --ignored --exact live::managed::kubernetes --nocapture
+```
+
+Use `FABRIC_WORKLOADS=with-job` on a fresh cluster to include the dedicated
+Job namespace. Inspect the controller permissions and Pod templates from
+this directory before installing.
+
+```sh
+kubectl kustomize managed/stateful/required
+kubectl kustomize managed/with-job/controller-only
+./managed/render.sh required stateful
+./managed/render.sh controller-only job
+```
+
+The StatefulSet uses parallel Pod management so its first replica can wait
+for a peer on another worker. A lone Pod stays enrolled but unready.
+The init container atomically replaces the seed on retry. Application
+restarts reuse the Pod's seed. Scaling between two and three replicas
+keeps serving while each Pod verifies fresh cross-worker replies.
+
+The Indexed Job runs a requester at index 0 and a responder at index 1.
+Index 0 has 30 seconds after connecting to verify a reply. Its success
+lets Kubernetes retire index 1. The Job has a four-minute deadline and
+bounded retries.
+
+The acceptance test starts with one parallel slot to force a timeout.
+On Kubernetes 1.37.0 we observed repeated claim status updates while a
+failed Pod remained and the Job reacquired its claim. The Kubernetes
+[claim controller](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/controller/resourceclaim/controller.go#L754-L790)
+rechecks Pods on claim updates. A scheduled terminal Pod can still qualify
+for reservation during Pod reconciliation and lose it again during claim
+reconciliation. The fabric deliberately abandons a pending reservation
+when the claim revision changes before its marker is recorded.
+
+After the Job counts the failed attempt, the **test administrator**
+checks its owner and deletes that failed Pod with a UID precondition,
+then admits both indexes. This exercises fresh enrollment on retry.
+With the failed Pod retained, the Job exceeded its deadline in our test.
+The fabric components have no permission to delete Pods.
+
+For manual retirement delete the StatefulSet and optional Job with
+foreground propagation, wait for their Pods to drain, then stop the
+controller and delete the named claims. Keep the matching
+`FABRIC_WORKLOADS` setting on the broker, controller and withdrawal
+command. Follow the guarded retirement checks below.
+
 ## Isolated installation
 
 Use a new native arm64 Kubernetes 1.37.0 disposable cluster for each mode.

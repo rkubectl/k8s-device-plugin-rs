@@ -1,0 +1,21 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: fabric-job
+  namespace: fabric-second
+spec:
+  completionMode: Indexed
+  completions: 2
+  parallelism: 2
+  backoffLimit: 3
+  activeDeadlineSeconds: 240
+  podReplacementPolicy: Failed
+  successPolicy:
+    rules:
+      - succeededIndexes: "0"
+  template:
+    metadata:
+      labels:
+        app: fabric-job
+    spec:
+      restartPolicy: Never

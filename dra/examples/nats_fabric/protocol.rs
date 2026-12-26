@@ -21,6 +21,28 @@ pub(super) enum Policy {
     Revoke,
 }
 
+impl Policy {
+    fn validate(&self, workloads: Workloads, state: &State) -> io::Result<()> {
+        if let Self::Open(keys) = self {
+            let limit = match owner(state).and_then(|o| workloads.select(o)) {
+                Some(workload) if matches!(workload.kind, participant::Kind::StatefulSet) => 3,
+                Some(_) => 2,
+                None => 0,
+            };
+            if state == &State::Idle
+                || (!keys.is_empty() && !matches!(state, State::Active(_)))
+                || keys.len() > limit
+                || keys.keys().any(String::is_empty)
+                || keys.values().any(|key| !participant::valid_key(key))
+                || keys.values().collect::<BTreeSet<_>>().len() != keys.len()
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Request {
@@ -46,12 +68,13 @@ enum Action {
 }
 
 pub(super) struct Record<'a> {
+    pub workloads: Workloads,
     pub backend: Backend<'a>,
     pub request: Option<Request>,
 }
 
 impl<'a> Record<'a> {
-    fn decode(backend: Backend<'a>) -> io::Result<Self> {
+    fn decode(workloads: Workloads, backend: Backend<'a>) -> io::Result<Self> {
         let raw = backend
             .map
             .data
@@ -75,33 +98,28 @@ impl<'a> Record<'a> {
                 {
                     return Err(invalid());
                 }
-                if let Policy::Open(keys) = &request.policy
-                    && (backend.state() == &State::Idle
-                        || (!keys.is_empty() && !matches!(backend.state(), State::Active(_)))
-                        || keys.len() > 2
-                        || keys.keys().any(String::is_empty)
-                        || keys.values().any(|key| !participant::valid_key(key))
-                        || keys.values().collect::<BTreeSet<_>>().len() != keys.len())
-                {
-                    return Err(invalid());
-                }
+                request.policy.validate(workloads, backend.state())?;
                 Some(*request)
             }
         };
-        Ok(Self { backend, request })
+        Ok(Self {
+            workloads,
+            backend,
+            request,
+        })
     }
 
     pub async fn read(
         client: &'a kube::Client,
-        pool: &'a FabricPool,
+        installation: &'a Installation,
     ) -> io::Result<BTreeMap<DeviceName, Self>> {
         let mut records = BTreeMap::new();
         for binding in PAIR {
-            let slot = pool.slot(binding.device).ok_or_else(invalid)?;
+            let slot = installation.pool.slot(binding.device).ok_or_else(invalid)?;
             let backend = Backend::read(client, binding, slot).await?;
             records.insert(
                 binding.device.parse().map_err(io::Error::other)?,
-                Self::decode(backend)?,
+                Self::decode(installation.workloads, backend)?,
             );
         }
         Ok(records)
@@ -145,6 +163,7 @@ impl<'a> Record<'a> {
         policy: Policy,
         operation: String,
     ) -> io::Result<()> {
+        policy.validate(self.workloads, self.backend.state())?;
         let state = self.backend.state().clone();
         self.set(Action::Apply(Box::new(Request {
             target: instance.clone(),
@@ -298,8 +317,8 @@ async fn observation_map(client: &kube::Client) -> io::Result<corev1::ConfigMap>
 }
 
 pub(super) async fn supervise(client: &kube::Client) -> io::Result<()> {
-    let pool = pool(NodeOperations::Required)?;
-    let records = Record::read(client, &pool).await?;
+    let installation = Installation::new(Workloads::configured()?, NodeOperations::Required)?;
+    let records = Record::read(client, &installation).await?;
     let slots = records
         .iter()
         .map(|(device, r)| {
@@ -332,7 +351,7 @@ pub(super) async fn supervise(client: &kube::Client) -> io::Result<()> {
             if uid != map.uid() {
                 return Err(invalid());
             }
-            let before = Record::read(client, &pool).await?;
+            let before = Record::read(client, &installation).await?;
             let desired = applied.desired(&before)?;
             server
                 .apply(desired.accounts()?, desired != applied)
@@ -344,7 +363,7 @@ pub(super) async fn supervise(client: &kube::Client) -> io::Result<()> {
                 return Ok(());
             }
             data.insert(RESULT.into(), evidence);
-            let after = Record::read(client, &pool).await?;
+            let after = Record::read(client, &installation).await?;
             if !Record::unchanged(&before, &after) {
                 return Ok(());
             }

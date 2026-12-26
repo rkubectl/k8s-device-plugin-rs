@@ -6,7 +6,9 @@ use tokio::time;
 
 use super::*;
 use participant::PAIRS;
-use participant::Pair;
+use participant::Workload;
+
+mod managed;
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/nats_fabric");
 
@@ -15,7 +17,7 @@ struct Cluster {
     client: kube::Client,
     image: String,
     mode: String,
-    pool: FabricPool,
+    installation: Installation,
 }
 
 #[derive(Debug, PartialEq)]
@@ -55,7 +57,7 @@ impl Cluster {
             client: kube::Client::try_from(config).unwrap(),
             image,
             mode,
-            pool: pool(operations).unwrap(),
+            installation: Installation::new(Workloads::configured().unwrap(), operations).unwrap(),
         };
         assert_eq!(
             cluster.k(&["config", "current-context"]).await,
@@ -120,8 +122,31 @@ impl Cluster {
             .items
     }
 
+    async fn create_manifest(&self, contents: &[u8]) {
+        let dir = Utf8TempDir::new().unwrap();
+        let path = dir.path().join("manifest.yaml");
+        tokio::fs::write(&path, contents).await.unwrap();
+        self.k(&["create", "-f", path.as_str()]).await;
+    }
+
     async fn broker(&self) -> Observation {
-        self.k(&["create", "-f", "broker.yaml"]).await;
+        if self.installation.workloads == Workloads::Fixed {
+            self.k(&["create", "-f", "broker.yaml"]).await;
+        } else {
+            let yaml = self
+                .k(&[
+                    "set",
+                    "env",
+                    "--local",
+                    "-f",
+                    "broker.yaml",
+                    "-o",
+                    "yaml",
+                    &format!("FABRIC_WORKLOADS={}", identity("FABRIC_WORKLOADS").unwrap()),
+                ])
+                .await;
+            self.create_manifest(yaml.as_bytes()).await;
+        }
         self.k(&[
             "-n",
             SYSTEM,
@@ -215,7 +240,12 @@ impl Cluster {
             ])
             .await;
         }
-        self.k(&["create", "-k", &self.mode]).await;
+        let overlay = match self.installation.workloads {
+            Workloads::Fixed => self.mode.clone(),
+            Workloads::Stateful => format!("managed/stateful/{}", self.mode),
+            Workloads::WithJob => format!("managed/with-job/{}", self.mode),
+        };
+        self.k(&["create", "-k", &overlay]).await;
         self.k(&["create", "-f", "records.yaml"]).await;
         self.k(&["create", "-f", "class.yaml"]).await;
         self.k(&[
@@ -230,6 +260,9 @@ impl Cluster {
         ])
         .await;
         for ns in [FIRST, SECOND, SYSTEM] {
+            if ns == SECOND && self.installation.workloads == Workloads::Stateful {
+                continue;
+            }
             self.k(&[
                 "-n",
                 ns,
@@ -269,7 +302,7 @@ impl Cluster {
         self.controller().await
     }
 
-    async fn submit(&self, pair: Pair) {
+    async fn submit(&self, pair: Workload) {
         let dir = Utf8TempDir::new().unwrap();
         let path = dir.path().join("workload.yaml");
         let rendered = Command::new("./workload.sh")
@@ -283,7 +316,7 @@ impl Cluster {
         self.k(&["apply", "-f", path.as_str()]).await;
     }
 
-    async fn logs(&self, pair: Pair, name: &str) -> String {
+    async fn logs(&self, pair: Workload, name: &str) -> String {
         self.k(&[
             "-n",
             pair.namespace,
@@ -296,7 +329,7 @@ impl Cluster {
         .await
     }
 
-    async fn active(&self, pair: Pair) -> Active {
+    async fn active(&self, pair: Workload) -> Active {
         self.k(&[
             "-n",
             pair.namespace,
@@ -315,7 +348,9 @@ impl Cluster {
             .await
             .unwrap();
         let device = claim.allocation_results().unwrap()[0].device.clone();
-        let records = Record::read(&self.client, &self.pool).await.unwrap();
+        let records = Record::read(&self.client, &self.installation)
+            .await
+            .unwrap();
         let record = &records[device.as_str()];
         assert!(record.backend.slot.ready(&claim, &record.backend).unwrap());
         assert!(
@@ -470,7 +505,7 @@ impl Cluster {
         }
     }
 
-    async fn delete_pair(&self, pair: Pair) {
+    async fn delete_pair(&self, pair: Workload) {
         let [left, right] = pair.names();
         self.k(&[
             "-n",
@@ -604,6 +639,13 @@ impl Cluster {
         eprintln!("broker recovered, checking guarded retirement");
         self.delete_pair(b).await;
         self.delete_pair(c).await;
+        self.retire(&PAIRS, inventory[0].uid()).await;
+        println!(
+            "verified {}: cross-worker TLS, isolation, restart, denial, replacement, {} handoff, stable peer sessions, broker recovery and withdrawal",
+            self.mode, first.device
+        );
+    }
+    async fn retire(&self, workloads: &[Workload], uid: Option<String>) {
         self.k(&[
             "-n",
             SYSTEM,
@@ -614,8 +656,8 @@ impl Cluster {
         ])
         .await;
         assert!(controller::withdraw(self.client.clone()).await.is_err());
-        assert_eq!(self.slices().await[0].uid(), inventory[0].uid());
-        for pair in PAIRS {
+        assert_eq!(self.slices().await[0].uid(), uid);
+        for pair in workloads {
             self.k(&[
                 "-n",
                 pair.namespace,
@@ -629,15 +671,11 @@ impl Cluster {
         controller::withdraw(self.client.clone()).await.unwrap();
         assert!(self.slices().await.is_empty());
         assert!(
-            Record::read(&self.client, &self.pool)
+            Record::read(&self.client, &self.installation)
                 .await
                 .unwrap()
                 .values()
                 .all(|r| r.backend.state() == &State::Idle)
-        );
-        println!(
-            "verified {}: cross-worker TLS, isolation, restart, denial, replacement, {} handoff, stable peer sessions, broker recovery and withdrawal",
-            self.mode, first.device
         );
     }
 }
@@ -646,7 +684,9 @@ impl Cluster {
 #[ignore = "requires a fresh explicit disposable two-worker Kubernetes 1.37 context"]
 async fn kubernetes() {
     time::timeout(Duration::from_secs(600), async {
-        Cluster::connect().await.exercise().await;
+        let cluster = Cluster::connect().await;
+        assert_eq!(cluster.installation.workloads, Workloads::Fixed);
+        cluster.exercise().await;
     })
     .await
     .unwrap();
