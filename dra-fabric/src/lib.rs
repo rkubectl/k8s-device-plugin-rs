@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::io;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use k8s_openapi::Metadata as _;
@@ -11,6 +12,7 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1 as metav1;
 use k8s_openapi::apimachinery::pkg::runtime;
 use kube::ResourceExt as _;
 use kube::api;
+use parking_lot::Mutex;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json as json;
@@ -148,6 +150,34 @@ pub struct FabricSlot {
     ready: String,
     failed: String,
     operations: NodeOperations,
+    churn: Arc<Mutex<ClaimChurn>>,
+}
+
+// Diagnostic history only. Never infer allocation continuity from the UID.
+#[derive(Debug, Default)]
+struct ClaimChurn {
+    uid: String,
+    epoch: String,
+    attempts: u64,
+}
+
+impl ClaimChurn {
+    fn observe(&mut self, unmarked_uid: Option<&str>) {
+        if unmarked_uid != Some(&self.uid) {
+            *self = default();
+        }
+    }
+
+    fn invalidated(&mut self, uid: &str, epoch: &str) -> Option<u64> {
+        self.observe(Some(uid));
+        if self.epoch == epoch {
+            return None;
+        }
+        uid.clone_into(&mut self.uid);
+        epoch.clone_into(&mut self.epoch);
+        self.attempts = self.attempts.saturating_add(1);
+        (self.attempts > 1 && self.attempts.is_power_of_two()).then_some(self.attempts)
+    }
 }
 
 fn instance(uid: &str, epoch: &str) -> json::Value {
@@ -281,6 +311,7 @@ impl FabricSlot {
             namespaces: BTreeSet::from([namespace]),
             request,
             operations,
+            churn: default(),
         })
     }
 
@@ -626,12 +657,21 @@ impl FabricSlot {
         can_activate: bool,
     ) -> io::Result<()> {
         let Some(claim) = self.holder(items)? else {
+            self.churn.lock().observe(None);
             return backend.release().await;
         };
         if claim.metadata().deletion_timestamp.is_some() {
+            self.churn.lock().observe(None);
             return Ok(());
         }
         let marker = self.marker(claim, backend.epoch())?;
+        self.churn.lock().observe(
+            claim
+                .metadata()
+                .uid
+                .as_deref()
+                .filter(|_| marker == Marker::Absent),
+        );
         match backend.state() {
             State::Idle if marker == Marker::Absent => {
                 let revision = claim
@@ -643,7 +683,22 @@ impl FabricSlot {
                 Marker::Absent if claim.metadata().resource_version.as_ref() == Some(revision) => {
                     self.report(client, claim, backend.epoch(), false).await
                 }
-                Marker::Absent => backend.release().await,
+                Marker::Absent => {
+                    let warning = self.churn.lock().invalidated(&owner.uid, backend.epoch());
+                    if let Some(attempts) = warning {
+                        tracing::warn!(
+                            driver = self.driver.as_str(),
+                            pool = self.pool.as_str(),
+                            device = self.device.as_str(),
+                            namespace = owner.namespace,
+                            claim = owner.name,
+                            uid = owner.uid,
+                            attempts,
+                            "Claim revision repeatedly changed before Pending was recorded. Check status.reservedFor for terminal Pods and inspect other claim writers"
+                        );
+                    }
+                    backend.release().await
+                }
                 Marker::Pending if can_activate => backend.activate().await,
                 Marker::Pending => Err(io::Error::other(
                     "cannot confirm exclusive fabric ownership",
@@ -665,6 +720,22 @@ impl FabricSlot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_invalidation_counts_distinct_epochs_for_one_unmarked_claim() {
+        let mut churn = ClaimChurn::default();
+        assert_eq!(churn.invalidated("a", "1"), None);
+        assert_eq!(churn.invalidated("a", "1"), None);
+        churn.observe(Some("a"));
+        assert_eq!(churn.invalidated("a", "2"), Some(2));
+        assert_eq!(churn.invalidated("a", "3"), None);
+        assert_eq!(churn.invalidated("a", "4"), Some(4));
+        churn.observe(None);
+        assert_eq!(churn.invalidated("a", "5"), None);
+        churn.observe(Some("b"));
+        assert_eq!(churn.invalidated("a", "6"), None);
+        assert_eq!(churn.invalidated("b", "7"), None);
+    }
 
     #[test]
     fn ownership_must_be_complete_and_in_the_watched_namespace() {

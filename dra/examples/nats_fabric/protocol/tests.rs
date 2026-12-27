@@ -452,6 +452,50 @@ async fn complete_list_and_current_confirmation_gate_ownership_and_readiness() {
 }
 
 #[tokio::test]
+async fn reservation_churn_before_and_after_the_pending_marker() {
+    let mut fixture = Fixture::new();
+    let failed = resourcev1::ResourceClaimConsumerReference {
+        resource: "pods".into(),
+        name: "fabric-a-left".into(),
+        uid: "failed".into(),
+        ..default()
+    };
+    for (revision, reservations, epoch) in [
+        ("24", Some(vec![failed.clone()]), "store:1"),
+        ("25", None, "store:2"),
+    ] {
+        fixture.pass().await.unwrap();
+        fixture.claim.metadata_mut().resource_version = Some(revision.into());
+        fixture.claim.status.as_mut().unwrap().reserved_for = reservations;
+        assert!(fixture.pass().await.is_err());
+        assert!(fixture.claim.device_statuses().is_none());
+        assert_eq!(fixture.intent().policy, Policy::Revoke);
+        assert_eq!(fixture.intent().epoch, epoch);
+        fixture.confirm();
+        fixture.pass().await.unwrap();
+        assert_eq!(fixture.state(), State::Idle);
+    }
+
+    // A stable revision lets the third reservation acquire its marker.
+    fixture.pass().await.unwrap();
+    fixture.pass().await.unwrap();
+    let marker = &fixture.claim.device_statuses().unwrap()[0];
+    assert_eq!(
+        marker.data.as_ref().unwrap().0["allocationEpoch"],
+        "store:3"
+    );
+    assert_eq!(marker.conditions.as_ref().unwrap()[0].status, "False");
+    fixture.claim.metadata_mut().resource_version = Some("26".into());
+    fixture.claim.status.as_mut().unwrap().reserved_for = Some(vec![failed]);
+    assert!(fixture.pass().await.is_err());
+    assert_eq!(fixture.intent().epoch, "store:3");
+    assert_eq!(fixture.intent().policy, Policy::Open(default()));
+    fixture.confirm();
+    fixture.pass().await.unwrap();
+    assert_eq!(fixture.state(), State::Active(owner_a()));
+}
+
+#[tokio::test]
 async fn interrupted_activation_revokes_before_same_uid_can_reacquire() {
     let mut fixture = Fixture::new();
     fixture.pass().await.unwrap();

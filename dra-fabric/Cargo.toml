@@ -16,8 +16,10 @@ cargo-args = ["--config", 'env.K8S_OPENAPI_ENABLED_VERSION="1.37"']
 async-trait.workspace = true
 k8s-openapi.workspace = true
 kube.workspace = true
+parking_lot.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+tracing.workspace = true
 
 k8s-device-plugin-dra-controller.workspace = true
 k8s-device-plugin-dra-core.workspace = true

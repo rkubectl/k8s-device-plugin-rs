@@ -135,3 +135,25 @@ membership. An outside allocation for this pool also prevents withdrawal.
 
 The example in `dra/examples/shared_fabric` uses a ConfigMap to simulate
 atomic backend updates. It provides no hardware or traffic isolation.
+
+## Pending markers under contention
+
+The Pending patch requires the original claim UID and resourceVersion.
+After a conflict or a lost response, reconcile from fresh observations.
+A matching marker survives changes to
+`status.reservedFor`. Without a marker, a changed revision invalidates the
+reservation even if the new allocation looks identical. Deallocation and
+reacquisition between reads can reuse the UID, device and timestamp.
+
+Keep the slot or pool across polls and enable WARN events in your tracing
+subscriber. For a given device and claim UID, the controller logs
+`Claim revision repeatedly changed before Pending was recorded` after
+2, 4, 8 and subsequent powers of two invalidated epochs. Reobserving the
+same epoch counts once. A marker, departure, termination, different holder
+or process restart clears this in-memory history. No diagnostic state
+participates in an ownership decision.
+
+Watch the affected claim and compare reserved UIDs with Pod phases.
+Check for other claim writers too. On affected Kubernetes versions,
+retained terminal Pods can repeatedly regain a reservation. Use a
+controller manager containing [Kubernetes fix #141276](https://github.com/kubernetes/kubernetes/pull/141276).

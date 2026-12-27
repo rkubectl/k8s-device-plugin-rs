@@ -44,6 +44,7 @@ impl FabricPool {
                 device.clone(),
                 FabricSlot {
                     device,
+                    churn: default(),
                     ..slot.clone()
                 },
             );
@@ -223,6 +224,16 @@ mod tests {
             assert!(slot.permits("second"));
             assert!(!slot.permits("third"));
         }
+    }
+
+    #[test]
+    fn claim_churn_is_local_to_the_device() {
+        let pool = pool(&["a", "b"]).unwrap();
+        let a = pool.slot("a").unwrap();
+        let b = pool.slot("b").unwrap();
+        assert_eq!(a.churn.lock().invalidated("uid", "1"), None);
+        assert_eq!(b.churn.lock().invalidated("uid", "2"), None);
+        assert_eq!(a.churn.lock().invalidated("uid", "3"), Some(2));
     }
 
     #[test]

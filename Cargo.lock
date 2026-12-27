@@ -1144,8 +1144,10 @@ dependencies = [
  "k8s-device-plugin-dra-core",
  "k8s-openapi",
  "kube",
+ "parking_lot 0.13.0",
  "serde",
  "serde_json",
+ "tracing",
 ]
 
 [[package]]

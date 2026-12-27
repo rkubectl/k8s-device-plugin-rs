@@ -126,10 +126,20 @@ replacement uses a fresh UID and key. The fabric components have no
 permission to delete Pods.
 
 On affected control planes the failed Pod repeatedly regains and loses
-its reservation during reacquisition. The fabric abandons a pending
-reservation when the claim revision changes before its marker is recorded.
-This can prevent binding until the Job deadline. Upgrade the claim
-controller before running the retry test.
+its reservation. The fabric abandons a pending reservation when the
+claim revision changes before its marker is recorded. This can prevent
+binding until the Job deadline. Even [attempting the patch immediately](../../../docs/validation/0yo9-2026-12-27.md)
+failed under sustained churn. See [marker recovery and warnings](../../../dra-fabric/README.md#pending-markers-under-contention).
+
+If the controller warns about repeated claim revisions, compare these
+UIDs with the Pods in the Job namespace using an administrator account.
+Run the watch and the Pod listing in separate terminals.
+
+```sh
+kubectl -n fabric-second get resourceclaim fabric-a -w -o json |
+  jq --unbuffered -c '[.metadata.resourceVersion, [.status.reservedFor[]?.uid]]'
+kubectl -n fabric-second get pods -o custom-columns=NAME:.metadata.name,UID:.metadata.uid,PHASE:.status.phase
+```
 
 For manual retirement delete the StatefulSet and optional Job with
 foreground propagation, wait for their Pods to drain, then stop the
