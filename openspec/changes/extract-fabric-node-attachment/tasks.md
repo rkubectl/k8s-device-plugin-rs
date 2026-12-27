@@ -7,4 +7,4 @@
 
 ## 2. Verification
 
-- [ ] 2.1 Check both schemas, run CI and strict OpenSpec validation, and record release readiness and validation limits.
+- [x] 2.1 Check both schemas, run CI and strict OpenSpec validation, and record release readiness and validation limits.

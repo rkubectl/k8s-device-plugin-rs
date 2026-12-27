@@ -1,0 +1,90 @@
+{
+  "task": "k8s-device-plugin-rs-ah13",
+  "date": "2026-12-27",
+  "runner": "dra/hack/validate-shared-fabric.py",
+  "scope": "Single simulated slot on two independent two-worker clusters. No physical hardware or live NATS deployment.",
+  "environment": {
+    "helper": "1.8.0-k8s-versioned (7b8465d)",
+    "architecture": "arm64",
+    "rosetta": false,
+    "sharedImageStore": false,
+    "kubectl": "v1.38.0",
+    "yq": "v4.55.1"
+  },
+  "build": {
+    "source": "Working tree based on ffe10c9 with the attachment implementation. Fabric library and shared worker runtime sources match 5495ecf. Built before final test, documentation and example dev-dependency changes.",
+    "dockerfile": "dra/examples/nats_fabric/Dockerfile",
+    "kubeletSubmodule": "98912ce841e56c346b0e9a086eee5ee6c2764832",
+    "schema": "1.37",
+    "profile": "release, locked",
+    "archiveSha256": "9622e719d3b8dfe510bda761de95ffe86ae842e802783c8073ae9c99fe615cfc",
+    "driverManifest": "sha256:cb0409316b1b7279223de6fa29d0a6578a263876e047673871a44ef2082e70df",
+    "driverConfig": "sha256:4c352ff335fa96b6f73ddf19e96c0d3e46b0e72c5776bd77dd23dfec43b1febd"
+  },
+  "runs": [
+    {
+      "profile": "dra-fab-e6915919c4",
+      "version": "v1.37.0",
+      "image": "sha256:4c352ff335fa96b6f73ddf19e96c0d3e46b0e72c5776bd77dd23dfec43b1febd",
+      "slice": "c11a367c-b93b-4889-9de0-0d717c4ce7be",
+      "shared": "0bf20f90-a08d-4013-8bc4-2684901d6e52",
+      "participants": {
+        "dra-fab-e6915919c4-worker-2": "ed81d3d8-5565-410b-a063-d5b17090945a",
+        "dra-fab-e6915919c4-worker-1": "abb3f97f-ee3b-43d5-af6c-66b83e210d91"
+      },
+      "survivor": {
+        "dra-fab-e6915919c4-worker-2": "ed81d3d8-5565-410b-a063-d5b17090945a"
+      },
+      "waiting": "dcf41e81-2434-42f5-9556-151ae3b5042a",
+      "replacement": {
+        "dra-fab-e6915919c4-worker-1": "a0efe925-dbd6-4f6e-9ee6-0fdab048fbd6"
+      },
+      "epochs": [
+        "b64666de-1179-4dbd-b3e1-747c856d8e07:1",
+        "b64666de-1179-4dbd-b3e1-747c856d8e07:2",
+        "b64666de-1179-4dbd-b3e1-747c856d8e07:3"
+      ],
+      "initialParticipants": {
+        "dra-fab-e6915919c4-worker-1": "a9b8937e-44e1-4048-8cf2-24b16f84420f",
+        "dra-fab-e6915919c4-worker-2": "00d28ff5-54e4-4d59-bb40-c3ea1f13585c"
+      },
+      "mode": "controller-and-node",
+      "remainingSlices": 0
+    },
+    {
+      "profile": "dra-fab-4706911241",
+      "version": "v1.37.0",
+      "image": "sha256:4c352ff335fa96b6f73ddf19e96c0d3e46b0e72c5776bd77dd23dfec43b1febd",
+      "slice": "b03850e1-4b27-46ee-8f8a-582fe7a218bd",
+      "shared": "ae63d075-b022-4ecb-a018-e45884c45e88",
+      "participants": {
+        "dra-fab-4706911241-worker-2": "25874b64-dc54-4b07-8740-086302d9d4ef",
+        "dra-fab-4706911241-worker-1": "9b86b782-1e51-400c-93c1-8603afcdc655"
+      },
+      "survivor": {
+        "dra-fab-4706911241-worker-1": "9b86b782-1e51-400c-93c1-8603afcdc655"
+      },
+      "waiting": "a1345c9e-8404-4eae-b100-ec033264268b",
+      "replacement": {
+        "dra-fab-4706911241-worker-1": "bb84293d-0f21-4e5c-b8c0-8f490053a329"
+      },
+      "epochs": [
+        "fe9116ad-ecb4-40f9-bcf8-f26c59c549b9:1",
+        "fe9116ad-ecb4-40f9-bcf8-f26c59c549b9:2",
+        "fe9116ad-ecb4-40f9-bcf8-f26c59c549b9:3"
+      ],
+      "initialParticipants": {
+        "dra-fab-4706911241-worker-1": "d2855071-4d6b-4ebe-b98e-e2f0cd712a85",
+        "dra-fab-4706911241-worker-2": "97fc23ad-793b-4a8f-8113-771782ca2781"
+      },
+      "mode": "controller-only",
+      "slicePolicy": [
+        "*"
+      ],
+      "allocationPolicy": [
+        "*"
+      ],
+      "remainingSlices": 0
+    }
+  ]
+}

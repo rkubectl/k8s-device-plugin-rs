@@ -84,15 +84,15 @@ fn init_checks_reservation_ready_epoch_device_and_policy() {
     let mut stale = current.clone();
     stale.metadata_mut().uid = Some("different".into());
     assert!(validate(&required, &stale).is_err());
-    let mut missing = current.clone();
-    missing.status.as_mut().unwrap().devices.as_mut().unwrap()[0].data = None;
-    assert!(validate(&required, &missing).is_err());
     k8s_openapi::k8s_if_ge_1_37! {
-        let mut central = current;
+        let mut central = current.clone();
         central.allocation_results_mut().unwrap()[0].skip_node_operations = Some(vec!["*".into()]);
         assert!(validate(&required, &central).is_err());
         assert!(validate(&skip, &central).is_ok());
     }
+    let mut missing = current;
+    missing.status.as_mut().unwrap().devices.as_mut().unwrap()[0].data = None;
+    assert!(validate(&required, &missing).is_err());
     let doc = json::json!({
         "apiVersion": "metadata.resource.k8s.io/v1beta1",
         "kind": "DeviceMetadata",
