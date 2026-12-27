@@ -24,5 +24,8 @@ tracing.workspace = true
 k8s-device-plugin-dra-controller.workspace = true
 k8s-device-plugin-dra-core.workspace = true
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt"] }
+
 [lints]
 workspace = true

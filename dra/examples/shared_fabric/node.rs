@@ -4,7 +4,6 @@ use k8s_device_plugin_dra::ClaimResolver;
 use k8s_device_plugin_dra::DeviceMetadataOptions;
 use k8s_device_plugin_dra::DraPluginService;
 use k8s_device_plugin_dra::DraRegistrationServer;
-use k8s_device_plugin_dra_controller::ResourceClaimExt as _;
 use k8s_device_plugin_dra_core::ClaimPreparer;
 use k8s_device_plugin_dra_core::ClaimRef;
 use k8s_device_plugin_dra_core::DriverName;
@@ -22,64 +21,17 @@ struct Endpoint {
 
 impl Endpoint {
     async fn attach(&self, resolved: &ResolvedClaim) -> Result<Vec<PreparedDevice>, PrepareError> {
-        let claim = &resolved.claim;
-        let unavailable =
-            || PrepareError::DeviceUnavailable("no ready fabric for this claim".into());
-        let [device] = resolved.devices.as_slice() else {
-            return Err(unavailable());
-        };
-        if device.pool_name.as_str() != POOL
-            || device.admin_access()
-            || device.request_name.as_deref() != Some("fabric")
-        {
-            return Err(unavailable());
-        }
-        let slot = self
+        let active = self
             .layout
             .pool
-            .slot(&device.device_name)
-            .filter(|slot| slot.permits(&claim.namespace))
-            .ok_or_else(unavailable)?;
-        let binding = self.layout.bindings[&device.device_name];
-
-        let claims = self.client.resource_claims(claim);
-        let read = || async {
-            claims
-                .get(&claim.name)
-                .await
-                .map_err(|error| PrepareError::ResolutionFailed(error.to_string()))
-        };
-        let current = read().await?;
-        let metadata = current.metadata();
-        if metadata.namespace.as_ref() != Some(&claim.namespace)
-            || metadata.uid.as_ref() != Some(&claim.uid)
-            || metadata.name.as_ref() != Some(&claim.name)
-            || metadata.deletion_timestamp.is_some()
-            || !slot.allocated(&current)
-        {
-            return Err(unavailable());
-        }
-        let backend = Backend::read(&self.client, binding, slot)
-            .await
-            .map_err(|_| unavailable())?;
-        if !slot.ready(&current, &backend).map_err(|_| unavailable())? {
-            return Err(unavailable());
-        }
-        let latest = read().await?;
-        if latest.metadata().namespace != metadata.namespace
-            || latest.metadata().name != metadata.name
-            || latest.metadata().uid != metadata.uid
-            || latest.allocation() != current.allocation()
-            || !slot.ready(&latest, &backend).map_err(|_| unavailable())?
-        {
-            return Err(unavailable());
-        }
+            .validate_attachment(&self.client, resolved, |slot| async move {
+                let binding = self.layout.bindings[slot.device()];
+                Backend::read(&self.client, binding, slot).await?.try_into()
+            })
+            .await?;
         // The metadata adapter adds the actual read-only CDI mount containing
         // the claim UID. The mock has no further device edits.
-        Ok(vec![PreparedDevice::new(
-            device.pool_name.clone(),
-            device.device_name.clone(),
-        )])
+        Ok(vec![PreparedDevice::new(active.pool, active.device)])
     }
 }
 

@@ -1,3 +1,8 @@
+use k8s_device_plugin_dra_core::AllocatedDevice;
+use k8s_device_plugin_dra_core::ClaimRef;
+use k8s_device_plugin_dra_core::ResolvedClaim;
+use k8s_device_plugin_dra_fabric::FabricAttachment;
+
 use super::*;
 
 mod namespaces;
@@ -518,6 +523,122 @@ fn named(name: &str) -> dra::v1::Claim {
         name: name.into(),
         ..reference(name)
     }
+}
+
+#[tokio::test]
+async fn attachment_requires_current_read_only_evidence_for_the_selected_slot() {
+    use k8s_device_plugin_dra_fabric::Owner;
+
+    let current = marked(1, "a", true).await;
+    let resolved = ResolvedClaim {
+        claim: ClaimRef {
+            namespace: NAMESPACE.into(),
+            name: "a".into(),
+            uid: "a".into(),
+        },
+        devices: vec![
+            AllocatedDevice::try_from(&current.allocation_results().unwrap()[0]).unwrap(),
+        ],
+    };
+    let active = FabricAttachment {
+        driver: DRIVER.parse().unwrap(),
+        pool: POOL.parse().unwrap(),
+        device: SECOND.parse().unwrap(),
+        owner: Owner::try_from(&current).unwrap(),
+        epoch: "backend-1:1".into(),
+    };
+    let pool = pair([SLOT, SECOND], NodeOperations::Required);
+    let (client, mut handle) = mock_kube_client();
+    let stale = [
+        FabricAttachment {
+            driver: "other.example.com".parse().unwrap(),
+            ..active.clone()
+        },
+        FabricAttachment {
+            pool: "other".parse().unwrap(),
+            ..active.clone()
+        },
+        FabricAttachment {
+            device: SLOT.parse().unwrap(),
+            ..active.clone()
+        },
+        FabricAttachment {
+            epoch: String::new(),
+            ..active.clone()
+        },
+        FabricAttachment {
+            epoch: "backend-1:2".into(),
+            ..active.clone()
+        },
+        FabricAttachment {
+            owner: Owner {
+                uid: "changed".into(),
+                ..active.owner.clone()
+            },
+            ..active.clone()
+        },
+    ];
+    let reads = stale.len() + 1;
+    let check = async {
+        for invalid in stale {
+            assert!(
+                pool.validate_attachment(&client, &resolved, |_| async { Ok(invalid) })
+                    .await
+                    .is_err()
+            );
+        }
+        let result = pool
+            .validate_attachment(&client, &resolved, |slot| async {
+                assert_eq!(slot.device().as_str(), SECOND);
+                Ok(active.clone())
+            })
+            .await
+            .unwrap();
+        assert_eq!(result, active);
+        drop(client);
+    };
+    let script = async {
+        for _ in 0..reads {
+            let request = respond(&mut handle, 200, &current).await;
+            assert_eq!(request.method(), http::Method::GET);
+            assert!(request.uri().path().ends_with("/resourceclaims/a"));
+        }
+        // Reservation churn may change the revision without changing the allocation.
+        let mut latest = current.clone();
+        latest.metadata_mut().resource_version = Some("later".into());
+        respond(&mut handle, 200, &latest).await;
+        assert!(handle.next_request().await.is_none());
+    };
+    tokio::join!(check, script);
+}
+
+#[tokio::test]
+async fn controller_only_rejects_local_attachment_before_io() {
+    let (client, mut handle) = mock_kube_client();
+    let pool = pair([SLOT, SECOND], NodeOperations::SkipAll);
+    let resolved = ResolvedClaim {
+        claim: ClaimRef {
+            namespace: NAMESPACE.into(),
+            name: "a".into(),
+            uid: "a".into(),
+        },
+        devices: vec![AllocatedDevice::new(
+            POOL.parse().unwrap(),
+            SLOT.parse().unwrap(),
+            Some("fabric".into()),
+        )],
+    };
+    let check = async move {
+        assert!(
+            pool.validate_attachment(&client, &resolved, |_| async {
+                panic!("unexpected backend read")
+            })
+            .await
+            .is_err()
+        );
+    };
+    let script = async { assert!(handle.next_request().await.is_none()) };
+    tokio::join!(check, script);
 }
 
 #[tokio::test]

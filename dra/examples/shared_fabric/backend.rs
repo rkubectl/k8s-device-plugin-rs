@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use tokio::time;
 
+use k8s_device_plugin_dra_fabric::FabricAttachment;
 use k8s_device_plugin_dra_fabric::Owner;
 
 use super::*;
@@ -160,6 +161,24 @@ impl<'a> Backend<'a> {
             return Err(io::Error::other("backend write did not persist"));
         }
         Ok(())
+    }
+}
+
+impl TryFrom<Backend<'_>> for FabricAttachment {
+    type Error = io::Error;
+
+    fn try_from(backend: Backend<'_>) -> io::Result<Self> {
+        let record = backend.record;
+        let State::Active(owner) = record.state else {
+            return Err(io::Error::other("inactive fabric"));
+        };
+        Ok(Self {
+            driver: record.driver.try_into().map_err(io::Error::other)?,
+            pool: record.pool.try_into().map_err(io::Error::other)?,
+            device: record.device.try_into().map_err(io::Error::other)?,
+            owner,
+            epoch: backend.epoch,
+        })
     }
 }
 

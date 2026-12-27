@@ -34,13 +34,89 @@ async fn reconcile_once(
 }
 ```
 
-Choose `NodeOperations::Required` for local validation or setup. Verify
-the requested UID, check [`FabricSlot::ready`] against a fresh backend
-snapshot and recheck the claim before attachment. Local detach must never
-release the shared slot. For a centrally provisioned fabric, use
+Choose `NodeOperations::Required` for local validation or setup and use
+[`FabricPool::validate_attachment`] before attaching a worker endpoint.
+For a centrally provisioned fabric, use
 `NodeOperations::SkipAll` with 1.37 bindings and end-to-end support for
 `DRAOptionalNodeOperations`. No node plugin or CDI mount is needed in this
 mode. Both modes require binding conditions and claim device status.
+
+## Build a driver
+
+The [standalone example](https://github.com/rkubectl/k8s-device-plugin-rs/blob/main/dra-fabric/examples/consumer.rs)
+implements [`FabricSnapshot`] and `ClaimPreparer` using only public APIs.
+From the repository root run
+
+```sh
+K8S_OPENAPI_ENABLED_VERSION=1.37 cargo run --locked -p k8s-device-plugin-dra-fabric --example consumer
+```
+
+The executable exercises same-UID reacquisition and a delayed release in
+memory. It needs no Kubernetes credentials. Its controller and worker
+functions show where to connect your client. Never deploy the in-memory
+store across processes or reuse its epochs after restart. For a deployment
+with durable conditional writes, registration, CDI and guarded withdrawal,
+see the [two-worker example](https://github.com/rkubectl/k8s-device-plugin-rs/tree/main/dra/examples/shared_fabric).
+
+For a separate application, copy `consumer.rs` to `src/main.rs` and use
+these dependencies with Rust 1.98 or newer. Select the schema in the
+application. Use `v1_36` only for required operations.
+
+```toml
+[dependencies]
+async-trait = "0.1"
+k8s-device-plugin-dra-controller = "0.11"
+k8s-device-plugin-dra-core = "0.11"
+k8s-device-plugin-dra-fabric = "0.11"
+k8s-openapi = { version = "0.29", features = ["v1_37"] }
+kube = "5.2"
+parking_lot = "0.13"
+tokio = { version = "1", features = ["macros", "rt"] }
+```
+
+**Controller.** Use one serialized writer. Choose the mode at installation.
+For `SkipAll`, verify the feature gate across the control plane and eligible
+kubelets. Require a successful publication before reconciling claims. The
+publisher checks the server dry run and stored policy. The slot checks the
+scheduler's copy on every allocation. Drain and withdraw before changing
+modes. Finish global provisioning before binding without waiting for Pods
+or workers. Discover participating Pods separately after binding.
+
+**Worker.** For `Required`, add `k8s-device-plugin-dra` 0.11, follow the
+[node registration and h2 instructions](https://github.com/rkubectl/k8s-device-plugin-rs/tree/main/dra#compatibility-and-dependency-override)
+and supply your `ClaimPreparer` to `DraPluginService`. A single slot also
+works as `FabricPool::from(slot)`. Within prepare, read the active record
+for `slot.device()` through a bounded, authenticated, read-only lookup.
+
+```rust
+use std::io;
+
+use k8s_device_plugin_dra_core::PrepareError;
+use k8s_device_plugin_dra_core::ResolvedClaim;
+use k8s_device_plugin_dra_fabric::FabricAttachment;
+use k8s_device_plugin_dra_fabric::FabricPool;
+
+async fn check(
+    pool: &FabricPool,
+    client: &kube::Client,
+    claim: &ResolvedClaim,
+    read_device: impl AsyncFnOnce(&str) -> io::Result<FabricAttachment>,
+) -> Result<FabricAttachment, PrepareError> {
+    pool.validate_attachment(client, claim, |slot| read_device(slot.device().as_str())).await
+}
+```
+
+Return the backend's actual driver, pool, device, owner and epoch. Never
+construct this evidence from the requested claim. An inactive, missing or
+untrusted record must return an error. The library checks the requested
+claim identity and allocation, reads the backend once and checks the claim
+again. Changes to reservations alone are allowed.
+
+A successful check is a point-in-time observation. The hardware must
+conditionally attach only to that owner and epoch. Make repeated prepare
+idempotent and recover local work after cancellation, restart or CDI failure.
+Unprepare has no epoch. Remove only local artifacts and never release the
+shared device. A UID alone cannot distinguish successive allocations.
 
 ## Independent slots in one pool
 

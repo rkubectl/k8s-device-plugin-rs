@@ -33,11 +33,13 @@ use k8s_device_plugin_dra_core::PoolDevice;
 use k8s_device_plugin_dra_core::PoolName;
 use k8s_device_plugin_dra_core::ResourcePool;
 
+pub use attachment::FabricAttachment;
 pub use membership::Membership;
 pub use membership::MembershipPolicy;
 pub use membership::PodSelection;
 pub use pool::FabricPool;
 
+mod attachment;
 mod membership;
 mod pool;
 
@@ -359,11 +361,23 @@ impl FabricSlot {
         snapshot: &impl FabricSnapshot,
     ) -> io::Result<bool> {
         self.validate_state(snapshot.state())?;
-        Ok(!snapshot.epoch().is_empty()
+        match snapshot.state() {
+            State::Active(owner) => self.ready_for(claim, owner, snapshot.epoch()),
+            State::Idle | State::Pending { .. } => Ok(false),
+        }
+    }
+
+    fn ready_for(
+        &self,
+        claim: &resourcev1::ResourceClaim,
+        owner: &Owner,
+        epoch: &str,
+    ) -> io::Result<bool> {
+        Ok(!epoch.is_empty()
             && claim.metadata().deletion_timestamp.is_none()
             && self.allocated(claim)
-            && matches!(snapshot.state(), State::Active(owner) if owner.matches(claim))
-            && self.marker(claim, snapshot.epoch())? == Marker::Ready)
+            && owner.matches(claim)
+            && self.marker(claim, epoch)? == Marker::Ready)
     }
 
     /// True only for a single exclusive result with the configured node policy.
