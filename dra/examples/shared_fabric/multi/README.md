@@ -31,7 +31,11 @@ plane and two clean workers. Keep the fixture's names, driver, namespaces
 and worker labels exclusive. Restrict claim submissions to the dedicated
 namespace. Follow the [image setup](../README.md#disposable-cluster-walkthrough-with-a-node-plugin)
 for `shared-fabric:local` built with the 1.37 schema and `busybox:1.37` on
-both workers. Use a private kubeconfig with admin access to this cluster.
+both workers. Set `KUBECONFIG` to one absolute path to a private kubeconfig
+with admin access. Its current context and the control-plane node must
+both be named `dra-fab-` followed by ten lowercase hex digits. The workers
+must be named `<context>-worker-1` and `<context>-worker-2`. All three nodes
+must report arm64 and kubelet v1.37.0.
 The test labels both workers and creates cluster-scoped RBAC.
 
 From the workspace root, set `FABRIC_TEST_CONTEXT` explicitly to that

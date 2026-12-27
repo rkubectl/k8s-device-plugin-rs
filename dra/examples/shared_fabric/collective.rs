@@ -269,13 +269,14 @@ async fn coordinate(
             Ok(false) => (),
             Err(error) => {
                 previous = None;
-                match error
-                    .get_ref()
-                    .and_then(|source| source.downcast_ref::<kube::Error>())
-                {
+                let Some(source) = error.get_ref() else {
+                    return Err(error);
+                };
+                match source.downcast_ref::<kube::Error>() {
                     Some(kube::Error::Api(status)) if status.code == 429 || status.code >= 500 => {}
                     Some(kube::Error::Service(_) | kube::Error::HyperError(_)) => (),
                     Some(_) => return Err(io::Error::other("participant API read failed")),
+                    None if source.is::<time::error::Elapsed>() => (),
                     None => return Err(error),
                 }
             }

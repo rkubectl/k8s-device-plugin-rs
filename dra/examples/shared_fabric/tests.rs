@@ -20,6 +20,7 @@ use k8s_device_plugin_test::kube_mock::respond;
 
 use super::*;
 
+mod disposable;
 mod live;
 mod pool;
 

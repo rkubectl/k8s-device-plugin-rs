@@ -8,6 +8,8 @@ use super::*;
 use participant::PAIRS;
 use participant::Workload;
 
+#[path = "../shared_fabric/tests/disposable.rs"]
+mod disposable;
 mod managed;
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/nats_fabric");
@@ -31,51 +33,21 @@ struct Active {
 
 impl Cluster {
     async fn connect() -> Self {
-        let context = identity("FABRIC_TEST_CONTEXT").unwrap();
         let mode = identity("FABRIC_MODE").unwrap();
         let image = identity("FABRIC_IMAGE_ID").unwrap();
-        assert!(
-            context
-                .strip_prefix("dra-fab-")
-                .is_some_and(|s| s.len() == 10 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        );
-        let path = identity("KUBECONFIG").unwrap();
-        assert!(Utf8Path::new(&path).is_absolute() && !path.contains(':'));
         let operations = match mode.as_str() {
             "required" => NodeOperations::Required,
             "controller-only" => NodeOperations::SkipAll,
             _ => panic!("invalid mode"),
         };
-        let config = kube::Config::from_kubeconfig(&kube::config::KubeConfigOptions {
-            context: Some(context.clone()),
-            ..default()
-        })
-        .await
-        .unwrap();
+        let (context, client, _) = disposable::connect().await;
         let cluster = Self {
             context,
-            client: kube::Client::try_from(config).unwrap(),
+            client,
             image,
             mode,
             installation: Installation::new(Workloads::configured().unwrap(), operations).unwrap(),
         };
-        assert_eq!(
-            cluster.k(&["config", "current-context"]).await,
-            cluster.context
-        );
-        let nodes = cluster.client.nodes().list(&default()).await.unwrap().items;
-        assert_eq!(nodes.len(), 3);
-        let mut expected = BTreeSet::from([
-            cluster.context.clone(),
-            format!("{}-worker-1", cluster.context),
-            format!("{}-worker-2", cluster.context),
-        ]);
-        for node in nodes {
-            assert!(expected.remove(node.metadata().name.as_ref().unwrap()));
-            let info = node.status.unwrap().node_info.unwrap();
-            assert_eq!(info.architecture, "arm64");
-            assert_eq!(info.kubelet_version, "v1.37.0");
-        }
         for resource in [
             "namespace/fabric-system",
             "namespace/fabric-example",

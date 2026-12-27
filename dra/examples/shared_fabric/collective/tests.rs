@@ -91,19 +91,12 @@ async fn get(handle: &mut MockKubeHandle, path: &str, value: &impl Serialize) {
     assert_eq!(request.uri().path(), path);
 }
 
+const CLAIM_PATH: &str = "/apis/resource.k8s.io/v1/namespaces/fabric-example/resourceclaims/shared";
+const BACKEND_PATH: &str = "/api/v1/namespaces/fabric-system/configmaps/fabric-slot";
+
 async fn current(handle: &mut MockKubeHandle, claim: &resourcev1::ResourceClaim) {
-    get(
-        handle,
-        "/apis/resource.k8s.io/v1/namespaces/fabric-example/resourceclaims/shared",
-        claim,
-    )
-    .await;
-    get(
-        handle,
-        "/api/v1/namespaces/fabric-system/configmaps/fabric-slot",
-        &active("claim", 1),
-    )
-    .await;
+    get(handle, CLAIM_PATH, claim).await;
+    get(handle, BACKEND_PATH, &active("claim", 1)).await;
 }
 
 async fn arrive(
@@ -376,6 +369,31 @@ async fn ambiguous_or_stale_pair_cannot_release_the_waiter() {
                 .is_err()
         );
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_backend_reads_retry_until_the_collective_deadline() {
+    let claim = shared().await;
+    let (client, mut handle) = mock_kube_client();
+    let mut attempts = 0;
+    let script = async {
+        loop {
+            get(&mut handle, CLAIM_PATH, &claim).await;
+            let (request, reply) = handle.next_request().await.unwrap();
+            assert_eq!(request.method(), http::Method::GET);
+            assert_eq!(request.uri().path(), BACKEND_PATH);
+            attempts += 1;
+            time::sleep(Duration::from_secs(6)).await;
+            drop(reply);
+        }
+    };
+    let start = time::Instant::now();
+    tokio::select! {
+        () = script => unreachable!(),
+        result = wait(&client) => assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut),
+    }
+    assert!(attempts > 1);
+    assert_eq!(start.elapsed(), Duration::from_secs(120));
 }
 
 #[tokio::test(start_paused = true)]

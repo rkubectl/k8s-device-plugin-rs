@@ -5,6 +5,64 @@ mod nats;
 
 const CLAIMS: &str = "/apis/resource.k8s.io/v1/resourceclaims";
 
+fn without_results(uid: &str, explicit_empty: bool) -> resourcev1::ResourceClaim {
+    let mut claim = shared(0, "outside", uid);
+    claim.metadata_mut().name = Some(uid.into());
+    let devices = claim.allocation_mut().unwrap().devices.as_mut().unwrap();
+    devices.results = explicit_empty.then(Vec::new);
+    claim
+}
+
+#[tokio::test]
+async fn outside_zero_request_claims_allow_provision_release_and_withdrawal() {
+    let mut tenants = Tenants::new();
+    let mut omitted = without_results("omitted", false);
+    omitted.spec_mut().unwrap().devices = None;
+    let mut empty = without_results("empty", true);
+    let devices = empty.spec_mut().unwrap().devices.as_mut().unwrap();
+    devices.requests = Some(vec![]);
+    tenants.claims.extend([omitted, empty]);
+    tenants.provision().await;
+    assert_eq!(tenants.record(0)["state"]["Active"]["uid"], "a");
+    tenants.claims.drain(..2);
+    tenants.step().await.unwrap();
+    for index in 0..2 {
+        assert_eq!(tenants.record(index)["state"], "Idle");
+    }
+
+    let (client, mut handle) = mock_kube_client();
+    let script = async {
+        for _ in 0..2 {
+            reads(&mut handle, &tenants.maps).await;
+            all_claims(&mut handle, tenants.claims.clone()).await;
+        }
+        let slices = k8s_openapi::List::<resourcev1::ResourceSlice>::default();
+        let get = respond(&mut handle, 200, &slices).await;
+        assert!(get.uri().path().ends_with("/resourceslices"));
+        assert!(handle.next_request().await.is_none());
+    };
+    tokio::join!(withdraw(client, Deployment::MultiNamespace), script)
+        .0
+        .unwrap();
+}
+
+#[tokio::test]
+async fn requested_devices_without_results_prevent_release() {
+    let mut tenants = Tenants::new();
+    tenants.provision().await;
+    let original = tenants.maps.clone();
+    for explicit_empty in [false, true] {
+        tenants.claims = vec![without_results("unknown", explicit_empty)];
+        assert!(tenants.step().await.is_err());
+        assert_eq!(tenants.maps, original);
+    }
+    k8s_openapi::k8s_if_ge_1_37! {
+        tenants.claims[0].spec = None;
+        assert!(tenants.step().await.is_err());
+        assert_eq!(tenants.maps, original);
+    }
+}
+
 #[tokio::test]
 async fn withdrawal_checks_both_namespaces_and_outside_allocations_twice() {
     let mut unrelated = shared(0, "outside", "gpu");
@@ -14,7 +72,10 @@ async fn withdrawal_checks_both_namespaces_and_outside_allocations_twice() {
     let mut terminating = shared(0, NAMESPACE, "leaving");
     terminating.metadata_mut().deletion_timestamp = Some(metav1::Time::now());
     let foreign = shared(1, "outside", "unauthorized");
-    for claim in [pending, terminating, foreign] {
+    let mut no_requests = without_results("no-requests", false);
+    no_requests.metadata_mut().namespace = Some(NAMESPACE.into());
+    no_requests.spec_mut().unwrap().devices = None;
+    for claim in [pending, terminating, foreign, no_requests] {
         for late in [false, true] {
             let (client, mut handle) = mock_kube_client();
             let script = async {

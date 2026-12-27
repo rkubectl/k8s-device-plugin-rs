@@ -302,32 +302,14 @@ impl Cluster {
     }
 
     async fn install(deployment: Deployment) -> Self {
-        let context = env::var("FABRIC_TEST_CONTEXT").unwrap();
         let mode = env::var("FABRIC_MODE").unwrap();
         let operations = match mode.as_str() {
             "required" => NodeOperations::Required,
             "controller-only" => NodeOperations::SkipAll,
             _ => panic!("unexpected mode"),
         };
-        assert!(!context.is_empty() && env::var_os("KUBECONFIG").is_some());
         assert!(!env::var("FABRIC_IMAGE_ID").unwrap().is_empty());
-        let config = kube::Config::from_kubeconfig(&kube::config::KubeConfigOptions {
-            context: Some(context.clone()),
-            ..default()
-        })
-        .await
-        .unwrap();
-        let client = kube::Client::try_from(config).unwrap();
-        let workers = client
-            .nodes()
-            .list(&api::ListParams::default().labels("!node-role.kubernetes.io/control-plane"))
-            .await
-            .unwrap()
-            .items
-            .into_iter()
-            .map(|n| n.name_any())
-            .collect::<BTreeSet<_>>();
-        assert_eq!(workers.len(), 2);
+        let (context, client, workers) = disposable::connect().await;
         let cluster = Self {
             client,
             context,

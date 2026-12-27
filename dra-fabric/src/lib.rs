@@ -596,13 +596,23 @@ impl FabricSlot {
             if claim.allocation().is_none() {
                 continue;
             }
-            let results = claim
-                .allocation_results()
-                .ok_or_else(|| io::Error::other("incomplete device allocation"))?;
-            if results.is_empty()
-                || results
-                    .iter()
-                    .any(|r| r.driver.is_empty() || r.pool.is_empty() || r.device.is_empty())
+            let results = claim.allocation_results().unwrap_or_default();
+            if results.is_empty() {
+                // The scheduler may omit empty results for a zero-request claim.
+                // Keep it in the list for the dedicated namespace drain check.
+                if claim.spec().is_some_and(|spec| {
+                    spec.devices
+                        .as_ref()
+                        .and_then(|devices| devices.requests.as_ref())
+                        .is_none_or(Vec::is_empty)
+                }) {
+                    continue;
+                }
+                return Err(io::Error::other("incomplete device allocation"));
+            }
+            if results
+                .iter()
+                .any(|r| r.driver.is_empty() || r.pool.is_empty() || r.device.is_empty())
             {
                 return Err(io::Error::other("malformed device allocation"));
             }
