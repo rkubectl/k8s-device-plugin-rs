@@ -40,7 +40,7 @@ pub(super) async fn exchange(
     workload: Workload,
     name: &str,
 ) -> io::Result<()> {
-    let index = workload.index(name).ok_or_else(invalid)?;
+    let index = workload.pods.index(name).ok_or_else(invalid)?;
     let local = Frame {
         workload: workload.name.into(),
         uid: identity("POD_UID")?,
@@ -87,7 +87,7 @@ pub(super) async fn exchange(
                         remote.uid,
                         remote.node
                     );
-                    if matches!(workload.kind, Kind::Job) {
+                    if matches!(workload.pods, PodSelection::IndexedJob { .. }) {
                         return Ok(());
                     }
                     fs::write(READY, challenge)?;
@@ -103,16 +103,18 @@ pub(super) async fn exchange(
             time::sleep(Duration::from_secs(1)).await;
         }
     };
-    match workload.kind {
-        Kind::StatefulSet => tokio::select! {
+    match workload.pods {
+        PodSelection::StatefulSet { .. } => tokio::select! {
             result = respond => result,
             result = request => result,
         },
-        Kind::Job if index == 0 => time::timeout(Duration::from_secs(30), request)
-            .await
-            .map_err(io::Error::other)?,
-        Kind::Job => respond.await,
-        Kind::Pair => Err(invalid()),
+        PodSelection::IndexedJob { .. } if index == 0 => {
+            time::timeout(Duration::from_secs(30), request)
+                .await
+                .map_err(io::Error::other)?
+        }
+        PodSelection::IndexedJob { .. } => respond.await,
+        PodSelection::Named(_) => Err(invalid()),
     }
 }
 

@@ -33,8 +33,12 @@ use k8s_device_plugin_dra_core::PoolDevice;
 use k8s_device_plugin_dra_core::PoolName;
 use k8s_device_plugin_dra_core::ResourcePool;
 
+pub use membership::Membership;
+pub use membership::MembershipPolicy;
+pub use membership::PodSelection;
 pub use pool::FabricPool;
 
+mod membership;
 mod pool;
 
 fn default<T: Default>() -> T {

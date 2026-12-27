@@ -24,11 +24,9 @@ pub(super) enum Policy {
 impl Policy {
     fn validate(&self, workloads: Workloads, state: &State) -> io::Result<()> {
         if let Self::Open(keys) = self {
-            let limit = match owner(state).and_then(|o| workloads.select(o)) {
-                Some(workload) if matches!(workload.kind, participant::Kind::StatefulSet) => 3,
-                Some(_) => 2,
-                None => 0,
-            };
+            let limit = owner(state)
+                .and_then(|o| workloads.select(o))
+                .map_or(0, |workload| workload.pods.limit());
             if state == &State::Idle
                 || (!keys.is_empty() && !matches!(state, State::Active(_)))
                 || keys.len() > limit
@@ -382,6 +380,9 @@ pub(super) async fn supervise(client: &kube::Client) -> io::Result<()> {
         time::sleep(TICK).await;
     }
 }
+
+#[cfg(test)]
+pub(super) use tests::active_record;
 
 #[cfg(test)]
 mod tests;

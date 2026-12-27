@@ -1,5 +1,6 @@
 use tokio::time;
 
+use k8s_device_plugin_dra_fabric::Membership;
 use k8s_device_plugin_dra_fabric::Owner;
 
 use super::*;
@@ -99,25 +100,15 @@ pub(super) async fn reconcile(
 async fn arrivals(
     client: &kube::Client,
     records: &BTreeMap<DeviceName, Record<'_>>,
-) -> io::Result<BTreeMap<DeviceName, participant::Roster>> {
+) -> io::Result<BTreeMap<DeviceName, Membership<String>>> {
     let mut groups = BTreeMap::new();
-    let mut seen = BTreeSet::new();
-    let mut duplicate = BTreeSet::new();
     for (device, record) in records {
         if let Some(Policy::Open(_)) = record.policy()
             && let State::Active(owner) = record.backend.state()
         {
             let members = participant::members(client, record, owner).await?;
-            for key in members.keys.values() {
-                if !seen.insert(key.clone()) {
-                    duplicate.insert(key.clone());
-                }
-            }
             groups.insert(device.clone(), members);
         }
-    }
-    for members in groups.values_mut() {
-        members.keys.retain(|_, key| !duplicate.contains(key));
     }
     Ok(groups)
 }
@@ -130,9 +121,16 @@ async fn membership(
 ) -> io::Result<()> {
     let records = Record::read(client, installation).await?;
     let eligible = arrivals(client, &records).await?;
+    let mut seen = BTreeSet::new();
+    let mut duplicate = BTreeSet::new();
+    for key in eligible.values().flat_map(|group| group.members().values()) {
+        if !seen.insert(key) {
+            duplicate.insert(key);
+        }
+    }
     // Commit removals first, even if an unrelated claim blocks new grants.
     let mut changes = BTreeMap::new();
-    for (device, members) in &eligible {
+    for (device, group) in &eligible {
         let record = &records[device];
         let Some(Policy::Open(existing)) = record.policy() else {
             return Err(invalid());
@@ -141,19 +139,22 @@ async fn membership(
             continue;
         }
         let mut retained = existing.clone();
-        retained.retain(|uid, key| members.keys.get(uid) == Some(key));
+        retained
+            .retain(|uid, key| group.members().get(uid) == Some(key) && !duplicate.contains(key));
         if retained != *existing {
             changes.insert(device.clone(), retained);
         }
     }
     if changes.is_empty() && allow {
-        for (device, members) in &eligible {
+        for (device, group) in &eligible {
             let record = &records[device];
             if !observation.confirms(record) {
                 return Ok(());
             }
-            if !matches!(record.policy(), Some(Policy::Open(current)) if current == &members.keys) {
-                changes.insert(device.clone(), members.keys.clone());
+            let mut keys = group.members().clone();
+            keys.retain(|_, key| !duplicate.contains(key));
+            if !matches!(record.policy(), Some(Policy::Open(current)) if current == &keys) {
+                changes.insert(device.clone(), keys);
             }
         }
     }

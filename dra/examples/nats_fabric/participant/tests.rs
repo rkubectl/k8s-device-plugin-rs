@@ -1,6 +1,9 @@
 use camino_tempfile::Utf8TempDir;
+use k8s_openapi::api::apps::v1 as appsv1;
+use k8s_openapi::api::batch::v1 as batchv1;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1 as metav1;
 use k8s_openapi::apimachinery::pkg::runtime;
-use kube::client;
+use kube::Resource as _;
 
 use k8s_device_plugin_dra_controller::TimeExt as _;
 use k8s_device_plugin_test::kube_mock;
@@ -34,7 +37,7 @@ fn claim() -> resourcev1::ResourceClaim {
         ]),
         data: Some(runtime::RawExtension(json::json!({
             "fabricID": "claim",
-            "allocationEpoch": "slot:7"
+            "allocationEpoch": "store:1"
         }))),
         ..default()
     }]);
@@ -59,7 +62,7 @@ fn init_checks_reservation_ready_epoch_device_and_policy() {
         pair.current(pool, claim, "fabric-a-left", "pod")
     };
     let (owner, device, epoch) = validate(&required, &current).unwrap();
-    assert_eq!(epoch, "slot:7");
+    assert_eq!(epoch, "store:1");
     assert!(validate(&skip, &current).is_err());
     assert!(
         pair.current(&required, &current, "fabric-a-left", "other")
@@ -69,6 +72,12 @@ fn init_checks_reservation_ready_epoch_device_and_policy() {
         pair.current(&required, &current, "fabric-a-right", "pod")
             .is_err()
     );
+    let mut ambiguous = current.clone();
+    ambiguous.status.as_mut().unwrap().reserved_for = Some(vec![
+        reservation("fabric-a-left", "pod"),
+        reservation("fabric-a-right", "pod"),
+    ]);
+    assert!(validate(&required, &ambiguous).is_err());
     let mut other = current.clone();
     other.metadata_mut().namespace = Some(SECOND.into());
     assert!(validate(&required, &other).is_err());
@@ -121,13 +130,12 @@ fn arrival_exposes_only_public_data_and_requires_current_init_success() {
             .public_key(),
         replacement
     );
-    let pair = PAIRS[0];
     let owner = Owner::try_from(&claim()).unwrap();
     let arrival = Arrival {
         version: 1,
         pod_uid: "pod".into(),
         claim_uid: owner.uid.clone(),
-        epoch: "slot:7".into(),
+        epoch: "store:1".into(),
         key,
     };
     let message = json::to_string(&arrival).unwrap();
@@ -140,24 +148,11 @@ fn arrival_exposes_only_public_data_and_requires_current_init_success() {
             .len(),
         5
     );
-    let name = "fabric-a-left";
-    let mut pod = corev1::Pod {
+    let pod = corev1::Pod {
         metadata: metav1::ObjectMeta {
-            namespace: Some(FIRST.into()),
-            name: Some(name.into()),
             uid: Some("pod".into()),
             ..default()
         },
-        spec: Some(corev1::PodSpec {
-            node_name: Some("worker".into()),
-            service_account_name: Some(pair.name.into()),
-            resource_claims: Some(vec![corev1::PodResourceClaim {
-                name: "fabric".into(),
-                resource_claim_name: Some(pair.claim.into()),
-                ..default()
-            }]),
-            ..default()
-        }),
         status: Some(corev1::PodStatus {
             phase: Some("Running".into()),
             init_container_statuses: Some(vec![corev1::ContainerStatus {
@@ -173,11 +168,11 @@ fn arrival_exposes_only_public_data_and_requires_current_init_success() {
             }]),
             ..default()
         }),
+        ..default()
     };
-    let eligible =
-        |pod: &corev1::Pod| Arrival::from_pod(pod, pair, name, &owner, "slot:7").is_some();
+    let eligible = |pod: &corev1::Pod| Arrival::from_pod(pod, &owner, "store:1").is_some();
     assert!(eligible(&pod));
-    assert!(Arrival::from_pod(&pod, pair, name, &owner, "slot:6").is_none());
+    assert!(Arrival::from_pod(&pod, &owner, "store:2").is_none());
     let mut failed = pod.clone();
     failed
         .status
@@ -194,23 +189,18 @@ fn arrival_exposes_only_public_data_and_requires_current_init_success() {
         .unwrap()
         .exit_code = 1;
     assert!(!eligible(&failed));
-    let mut replaced = pod.clone();
+    let mut replaced = pod;
     replaced.metadata_mut().uid = Some("replacement".into());
     assert!(!eligible(&replaced));
-    let mut unauthorized = pod.clone();
-    unauthorized.spec.as_mut().unwrap().service_account_name = Some("default".into());
-    assert!(!eligible(&unauthorized));
-    pod.metadata_mut().deletion_timestamp = Some(metav1::Time::now());
-    assert!(!eligible(&pod));
 }
 
 #[test]
-fn separate_workload_permissions_and_reservation_bounds() {
+fn separate_workload_permissions() {
     let mut owner = Owner::try_from(&claim()).unwrap();
     let set = Workloads::Stateful.select(&owner).unwrap();
     assert_eq!(set.name, "fabric-set");
-    assert_eq!(set.index("fabric-set-2"), Some(2));
-    assert_eq!(set.index("fabric-set-3"), None);
+    assert_eq!(set.pods.index("fabric-set-2"), Some(2));
+    assert_eq!(set.pods.index("fabric-set-3"), None);
     assert_eq!(Workloads::Fixed.select(&owner).unwrap().name, "fabric-a");
     owner.namespace = SECOND.into();
     assert!(Workloads::Stateful.select(&owner).is_none());
@@ -221,20 +211,10 @@ fn separate_workload_permissions_and_reservation_bounds() {
         "fabric-job-2-xyz",
         "other-0-xyz",
     ] {
-        assert!(job.index(bad).is_none());
+        assert!(job.pods.index(bad).is_none());
     }
     owner.name = "fabric-c".into();
     assert!(Workloads::WithJob.select(&owner).is_none());
-    let mut claim = claim();
-    let good = reservation("fabric-set-0", "key");
-    let wrong = reservation("fabric-set-1", "key");
-    let mut check = |refs| {
-        claim.status.as_mut().unwrap().reserved_for = Some(refs);
-        set.reservations(&claim)
-    };
-    assert!(check(vec![good.clone(), wrong]).unwrap().is_empty());
-    assert!(check(vec![good.clone(), good.clone()]).unwrap().is_empty());
-    assert!(check(vec![good; 257]).is_err());
 }
 
 fn reservation(name: &str, uid: &str) -> resourcev1::ResourceClaimConsumerReference {
@@ -256,7 +236,7 @@ fn consumer(
         version: 1,
         pod_uid: uid.into(),
         claim_uid: "claim".into(),
-        epoch: "slot:7".into(),
+        epoch: "store:1".into(),
         key: KeyPair::new_user().public_key(),
     };
     corev1::Pod {
@@ -299,9 +279,59 @@ fn consumer(
     }
 }
 
+async fn expect_get(
+    api: &mut kube_mock::MockKubeHandle,
+    path: &str,
+    status: u16,
+    body: &impl Serialize,
+) {
+    let request = kube_mock::respond(api, status, body).await;
+    assert_eq!(request.method(), http::Method::GET);
+    assert_eq!(request.uri().path(), path);
+}
+
+#[tokio::test]
+async fn stale_claim_stops_before_parent_or_pod_reads() {
+    let installation = Installation::new(Workloads::Stateful, NodeOperations::Required).unwrap();
+    for case in ["missing", "replaced", "pending", "wrong-epoch"] {
+        let mut claim = claim();
+        let owner = Owner::try_from(&claim).unwrap();
+        claim.status.as_mut().unwrap().reserved_for =
+            Some(vec![reservation("fabric-set-0", "pod")]);
+        let status = &mut claim.status.as_mut().unwrap().devices.as_mut().unwrap()[0];
+        match case {
+            "replaced" => claim.metadata_mut().uid = Some("replacement".into()),
+            "pending" => status.conditions.as_mut().unwrap()[0].status = "False".into(),
+            "wrong-epoch" => status.data.as_mut().unwrap().0["allocationEpoch"] = "old".into(),
+            _ => {}
+        }
+        let (client, mut api) = mock_kube_client();
+        let record = protocol::active_record(&client, &installation, &owner);
+        let serve = async {
+            let path = "/apis/resource.k8s.io/v1/namespaces/fabric-example/resourceclaims/fabric-a";
+            if case == "missing" {
+                expect_get(&mut api, path, 404, &kube_mock::not_found()).await;
+            } else {
+                expect_get(&mut api, path, 200, &claim).await;
+            }
+            drop(api);
+        };
+        let (result, ()) = tokio::join!(members(&client, &record, &owner), serve);
+        if case == "wrong-epoch" {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "inconsistent fabric status"
+            );
+        } else {
+            assert!(result.unwrap().members().is_empty());
+        }
+    }
+}
+
 #[tokio::test]
 async fn named_parent_and_reserved_only_with_fresh_identity() {
-    let [set, job] = MANAGED;
+    let installation = Installation::new(Workloads::WithJob, NodeOperations::Required).unwrap();
+    let set = MANAGED[0];
     let parent = appsv1::StatefulSet {
         metadata: metav1::ObjectMeta {
             name: Some(set.name.into()),
@@ -326,6 +356,11 @@ async fn named_parent_and_reserved_only_with_fresh_identity() {
         "stale",
         "forbidden",
         "account",
+        "deleting",
+        "template",
+        "unbound",
+        "wrong-name",
+        "wrong-namespace",
     ] {
         let mut pod = consumer(set, name, "pod", &parent.controller_owner_ref(&()).unwrap());
         match case {
@@ -334,79 +369,126 @@ async fn named_parent_and_reserved_only_with_fresh_identity() {
             }
             "terminal" => pod.status.as_mut().unwrap().phase = Some("Succeeded".into()),
             "stale" => pod.metadata_mut().uid = Some("other".into()),
+            "deleting" => pod.metadata_mut().deletion_timestamp = Some(metav1::Time::now()),
+            "template" => {
+                pod.spec.as_mut().unwrap().resource_claims.as_mut().unwrap()[0]
+                    .resource_claim_template_name = Some("other".into())
+            }
+            "unbound" => pod.spec.as_mut().unwrap().node_name = None,
+            "wrong-name" => pod.metadata_mut().name = Some("fabric-set-1".into()),
+            "wrong-namespace" => pod.metadata_mut().namespace = Some(SECOND.into()),
             "account" => pod.spec.as_mut().unwrap().service_account_name = Some("default".into()),
             _ => {}
         }
         let (client, mut api) = mock_kube_client();
         let serve = async {
-            for (path, body) in [
-                (
-                    "/apis/apps/v1/namespaces/fabric-example/statefulsets/fabric-set",
-                    json::to_vec(&parent).unwrap(),
-                ),
-                (
-                    "/api/v1/namespaces/fabric-example/pods/fabric-set-0",
-                    json::to_vec(&pod).unwrap(),
-                ),
-            ] {
-                let (req, send) = api.next_request().await.unwrap();
-                assert_eq!(req.method(), http::Method::GET);
-                assert_eq!(req.uri().path(), path);
-                let response = if case == "forbidden" && path.contains("/pods/") {
-                    let status = kube::core::Status::failure("denied", "Forbidden").with_code(403);
-                    http::Response::builder()
-                        .status(403)
-                        .body(client::Body::from(json::to_vec(&status).unwrap()))
-                        .unwrap()
-                } else {
-                    http::Response::new(client::Body::from(body))
-                };
-                send.send_response(response);
+            expect_get(
+                &mut api,
+                "/apis/resource.k8s.io/v1/namespaces/fabric-example/resourceclaims/fabric-a",
+                200,
+                &claim,
+            )
+            .await;
+            expect_get(
+                &mut api,
+                "/apis/apps/v1/namespaces/fabric-example/statefulsets/fabric-set",
+                200,
+                &parent,
+            )
+            .await;
+            let path = "/api/v1/namespaces/fabric-example/pods/fabric-set-0";
+            if case == "forbidden" {
+                let status = kube::core::Status::failure("denied", "Forbidden").with_code(403);
+                expect_get(&mut api, path, 403, &status).await;
+            } else {
+                expect_get(&mut api, path, 200, &pod).await;
             }
+            drop(api);
         };
-        let (result, ()) = tokio::join!(set.roster(&client, &claim, &owner, "slot:7"), serve);
+        let record = protocol::active_record(&client, &installation, &owner);
+        let (result, ()) = tokio::join!(members(&client, &record, &owner), serve);
         if case == "forbidden" {
             assert!(result.is_err());
         } else {
-            assert_eq!(result.unwrap().keys.contains_key("pod"), case == "current");
+            assert_eq!(
+                result.unwrap().members().contains_key("pod"),
+                case == "current"
+            );
         }
     }
-    let parent = batchv1::Job {
-        metadata: metav1::ObjectMeta {
-            name: Some(job.name.into()),
-            namespace: Some(SECOND.into()),
-            uid: Some("job".into()),
-            ..default()
-        },
-        ..default()
-    };
+}
+
+#[tokio::test]
+async fn job_requires_a_live_parent_and_one_accepted_attempt_per_index() {
+    let installation = Installation::new(Workloads::WithJob, NodeOperations::Required).unwrap();
+    let job = MANAGED[1];
+    let mut claim = claim();
     claim.metadata_mut().namespace = Some(SECOND.into());
     let owner = Owner::try_from(&claim).unwrap();
     let attempts = [("fabric-job-0-abc", "first"), ("fabric-job-0-def", "retry")];
     claim.status.as_mut().unwrap().reserved_for =
         Some(attempts.map(|(n, u)| reservation(n, u)).into());
-    let (client, mut api) = mock_kube_client();
-    let serve = async {
-        let (req, send) = api.next_request().await.unwrap();
-        assert_eq!(
-            req.uri().path(),
-            "/apis/batch/v1/namespaces/fabric-second/jobs/fabric-job"
-        );
-        send.send_response(http::Response::new(client::Body::from(
-            json::to_vec(&parent).unwrap(),
-        )));
-        for (n, u) in attempts {
-            let (req, send) = api.next_request().await.unwrap();
-            assert_eq!(
-                req.uri().path(),
-                format!("/api/v1/namespaces/fabric-second/pods/{n}")
-            );
-            let pod = consumer(job, n, u, &parent.controller_owner_ref(&()).unwrap());
-            send.send_response(http::Response::new(client::Body::from(
-                json::to_vec(&pod).unwrap(),
-            )));
+    for case in ["concurrent", "retry", "wrong-index", "completed"] {
+        let mut parent = batchv1::Job {
+            metadata: metav1::ObjectMeta {
+                name: Some(job.name.into()),
+                namespace: Some(SECOND.into()),
+                uid: Some("job".into()),
+                ..default()
+            },
+            ..default()
+        };
+        if case == "completed" {
+            parent.status = Some(batchv1::JobStatus {
+                completion_time: Some(metav1::Time::now()),
+                ..default()
+            });
         }
-    };
-    let (result, ()) = tokio::join!(job.roster(&client, &claim, &owner, "slot:7"), serve);
-    assert!(result.unwrap().keys.is_empty());
+        let (client, mut api) = mock_kube_client();
+        let record = protocol::active_record(&client, &installation, &owner);
+        let serve = async {
+            expect_get(
+                &mut api,
+                "/apis/resource.k8s.io/v1/namespaces/fabric-second/resourceclaims/fabric-a",
+                200,
+                &claim,
+            )
+            .await;
+            expect_get(
+                &mut api,
+                "/apis/batch/v1/namespaces/fabric-second/jobs/fabric-job",
+                200,
+                &parent,
+            )
+            .await;
+            if case != "completed" {
+                for (name, uid) in attempts {
+                    let mut pod =
+                        consumer(job, name, uid, &parent.controller_owner_ref(&()).unwrap());
+                    if uid == "first" && case != "concurrent" {
+                        pod.status.as_mut().unwrap().phase = Some("Failed".into());
+                    }
+                    if case == "wrong-index" {
+                        pod.metadata_mut().annotations = None;
+                    }
+                    expect_get(
+                        &mut api,
+                        &format!("/api/v1/namespaces/fabric-second/pods/{name}"),
+                        200,
+                        &pod,
+                    )
+                    .await;
+                }
+            }
+            drop(api);
+        };
+        let (result, ()) = tokio::join!(members(&client, &record, &owner), serve);
+        let observation = result.unwrap();
+        if case == "retry" {
+            assert_eq!(observation.members().len(), 1);
+            assert!(observation.members().contains_key("retry"));
+        } else {
+            assert!(observation.members().is_empty());
+        }
+    }
 }

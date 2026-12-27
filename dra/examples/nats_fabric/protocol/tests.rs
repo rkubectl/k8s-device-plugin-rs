@@ -28,6 +28,19 @@ fn observation() -> Observation {
     }
 }
 
+pub(crate) fn active_record<'a>(
+    client: &'a kube::Client,
+    installation: &'a Installation,
+    owner: &Owner,
+) -> Record<'a> {
+    let map = map(&State::Active(owner.clone()), 1);
+    let mut open = request(Policy::Open(default()));
+    open.owner = Some(owner.clone());
+    let slot = installation.pool.slot(SLOT).unwrap();
+    let backend = Backend::from_map(client, PAIR[0], slot, with_request(map, open)).unwrap();
+    Record::decode(installation.workloads, backend).unwrap()
+}
+
 fn map(state: &State, counter: u64) -> corev1::ConfigMap {
     let slot = json::json!({
         "version": 1,

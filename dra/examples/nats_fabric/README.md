@@ -72,9 +72,11 @@ workload. Enabling the Job gives the controller GET access to **any known
 Pod name in that dedicated namespace**. Kubernetes RBAC cannot match
 generated names by prefix. Neither option grants Pod list, watch or write.
 
-The controller checks only candidates from the named claim's live
-reservations. It verifies the controlling workload UID, Pod UID, service
-account, successful init, key and Ready allocation before granting access.
+The controller uses [dra-fabric membership discovery](../../../dra-fabric/README.md#discovering-the-pods-sharing-a-slot)
+to check the Ready allocation, reservations, controlling workload UID,
+Pod UID and service account. The example verifies successful init, the
+arrival's claim UID and epoch, and the public key. It rejects duplicate
+keys across both accounts and rechecks membership before changing access.
 Use trusted workload authors and restrict parent and Pod mutations.
 Owner references and termination messages are insufficient to authenticate
 an untrusted author. A failed API read defers a change until a fresh pass.

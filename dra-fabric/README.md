@@ -115,6 +115,67 @@ before the controller sees a claim. Keep the namespaces dedicated, stop
 submissions and drain **all** of them under the old policy before changing
 membership. An outside allocation for this pool also prevents withdrawal.
 
+## Discovering the Pods sharing a slot
+
+Use [`MembershipPolicy::observe`] when the backend needs to know which
+Pods can participate. For example, a controller can map each eligible
+Pod UID to the worker that needs connectivity.
+
+```rust
+use k8s_device_plugin_dra_fabric::FabricSlot;
+use k8s_device_plugin_dra_fabric::FabricSnapshot;
+use k8s_device_plugin_dra_fabric::Membership;
+use k8s_device_plugin_dra_fabric::MembershipPolicy;
+use k8s_device_plugin_dra_fabric::PodSelection;
+
+async fn workers(
+    client: &kube::Client,
+    slot: &FabricSlot,
+    snapshot: &impl FabricSnapshot,
+) -> std::io::Result<Membership<String>> {
+    let policy = MembershipPolicy {
+        namespace: "fabric-example",
+        claim: "shared-bus",
+        alias: "fabric",
+        service_account: "trainer",
+        pods: PodSelection::StatefulSet { name: "training", max_replicas: 8 },
+    };
+    policy.observe(client, slot, snapshot, |pod| {
+        pod.spec.as_ref()?.node_name.clone()
+    }).await
+}
+```
+
+Configure the policy from trusted deployment settings. The controller gets
+the named claim and checks its UID, allocation, node policy and Ready epoch.
+It considers up to 256 reservations and gets only matching core Pods by
+name. Each must be bound, Pending or Running, have the reserved UID and
+service account, and reference the named claim directly as its only Pod
+claim. A deleting Pod, duplicate reservation name or duplicate UID excludes
+the affected candidate.
+
+* [`PodSelection::Named`] uses exact names without a parent check.
+* [`PodSelection::StatefulSet`] requires a current controlling StatefulSet
+  and a zero-based ordinal below the configured limit.
+* [`PodSelection::IndexedJob`] requires a live controlling Job and matching
+  completion index annotation. Use short Job names that leave room for
+  `-<index>-<suffix>` within 63 bytes. Two accepted attempts for one index
+  exclude each other.
+
+Grant namespaced `get` for the claim, selected Pods and any configured
+parent. RBAC can restrict exact names using `resourceNames`. Generated Job
+Pod names require broader Pod GET access, so isolate that workload in a
+dedicated namespace. Discovery needs no Pod list, watch, write or Secret access.
+
+Use the callback to inspect application evidence and return `None` to
+exclude a Pod. Read [`Membership::members`] for the resulting UID map.
+Before changing access, repeat the observation under the same policy and
+compare the **whole** [`Membership`], including its parent and reservations.
+Discard the decision on a read error or change. Independently fence the
+backend owner, epoch and revision. The caller handles authentication and
+confirmed revocation before granting replacements. Membership changes alone
+leave an active allocation intact, even when the last Pod departs.
+
 ## Backend contract
 
 * Run one active writer with a stable dedicated ID. Enforce the namespace
