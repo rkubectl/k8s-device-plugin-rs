@@ -25,3 +25,26 @@ before advancing the pin or cluster baseline.
 
 Most driver authors should depend on `k8s-device-plugin-lib` or
 `k8s-device-plugin-dra` instead of using these generated bindings directly.
+
+## Kubernetes 1.38 protocol check
+
+The [separate compatibility workflow](https://github.com/rkubectl/k8s-device-plugin-rs/actions/workflows/kubernetes-1.38.yml)
+runs Mondays at 06:17 UTC, on relevant pushes to main and on manual dispatch.
+To reproduce it from the repository root with the submodule initialized,
+run
+
+```sh
+sh proto/hack/check-kubelet-1.38.sh
+cargo test --locked -p k8s-device-plugin-proto --all-features
+```
+
+The script compares the Git blobs of every packaged kubelet `.proto` file
+at the repository pin with the newest stable `kubernetes/kubelet` tag in
+the `v0.38.x` series. It fetches the upstream source into a temporary bare
+repository and leaves the pin untouched. Review any difference, including
+comments, before deciding whether a wire change affects a driver.
+
+The tests build the pinned bindings. This check covers RPC definitions
+only. The required 1.36 and 1.37 schema matrix continues separately.
+See the [1.38 readiness assessment](https://github.com/rkubectl/k8s-device-plugin-rs/blob/main/docs/validation/4ipd-2026-12-28.md#kubernetes-138-readiness)
+for the live cluster and Rust binding prerequisites.
