@@ -38,6 +38,8 @@ pub use membership::Membership;
 pub use membership::MembershipPolicy;
 pub use membership::PodSelection;
 pub use pool::FabricPool;
+pub use pool::access::Admission;
+pub use pool::access::MemberAccess;
 
 mod attachment;
 mod membership;

@@ -1,4 +1,5 @@
 use http_body_util::BodyExt as _;
+use k8s_openapi::api::apps::v1 as appsv1;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1 as metav1;
 use kube::client;
 
@@ -241,9 +242,20 @@ async fn conditional_update_cannot_retry_a_stale_release_or_lose_intent() {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fault {
+    None,
+    Reservation,
+    Parent,
+    PeerRevision,
+    BrokerRestart,
+    LostConfirmation,
+    FailedRead,
+    LostReply,
+}
+
 // Each pass creates a new controller client. Only persisted API objects survive.
 struct Fixture {
-    change_reservation: bool,
     maps: [corev1::ConfigMap; 2],
     claim: resourcev1::ResourceClaim,
     observed: Observation,
@@ -271,7 +283,6 @@ impl Fixture {
         result.binding_conditions = Some(vec!["fabric.example.com/Ready".into()]);
         result.binding_failure_conditions = Some(vec!["fabric.example.com/Failed".into()]);
         Self {
-            change_reservation: false,
             maps: [map(&State::Idle, 0), other],
             claim,
             observed,
@@ -297,14 +308,24 @@ impl Fixture {
     }
 
     async fn pass(&mut self) -> io::Result<()> {
+        self.pass_with(Fault::None).await
+    }
+
+    async fn pass_with(&mut self, fault: Fault) -> io::Result<()> {
         let (client, mut api) = mock_kube_client();
         let run = async move {
-            let pool = Installation::new(Workloads::Fixed, NodeOperations::Required)?;
+            let workloads = if fault == Fault::Parent {
+                Workloads::WithJob
+            } else {
+                Workloads::Fixed
+            };
+            let pool = Installation::new(workloads, NodeOperations::Required)?;
             controller::reconcile(&client, &pool).await
         };
         let serve = async {
             let mut listed = false;
             let mut claim_reads = 0;
+            let mut observation_reads = 0;
             while let Some((request, send)) = api.next_request().await {
                 let path = request.uri().path().to_owned();
                 let data = match *request.method() {
@@ -319,7 +340,7 @@ impl Fixture {
                     }
                     http::Method::GET if path.ends_with("/resourceclaims/fabric-a") => {
                         claim_reads += 1;
-                        if self.change_reservation && claim_reads == 2 {
+                        if fault == Fault::Reservation && claim_reads == 2 {
                             self.claim.status.as_mut().unwrap().reserved_for =
                                 Some(vec![resourcev1::ResourceClaimConsumerReference {
                                     name: "fabric-a-left".into(),
@@ -330,7 +351,18 @@ impl Fixture {
                         }
                         json::to_vec(&self.claim)
                     }
-                    http::Method::GET if path.contains("/pods/fabric-a-") => {
+                    http::Method::GET if path.ends_with("/statefulsets/fabric-set") => {
+                        json::to_vec(&appsv1::StatefulSet {
+                            metadata: metav1::ObjectMeta {
+                                name: Some("fabric-set".into()),
+                                namespace: Some(FIRST.into()),
+                                uid: Some(format!("parent-{claim_reads}")),
+                                ..default()
+                            },
+                            ..default()
+                        })
+                    }
+                    http::Method::GET if path.contains("/pods/fabric-") => {
                         assert_eq!(
                             self.claim.device_statuses().unwrap()[0]
                                 .conditions
@@ -369,6 +401,14 @@ impl Fixture {
                         })
                     }
                     http::Method::GET if path.ends_with(OBSERVATION) => {
+                        observation_reads += 1;
+                        if observation_reads == 2 {
+                            match fault {
+                                Fault::BrokerRestart => self.observed.instance.process.push('x'),
+                                Fault::LostConfirmation => self.observed.confirmed.clear(),
+                                _ => {}
+                            }
+                        }
                         json::to_vec(&corev1::ConfigMap {
                             metadata: metav1::ObjectMeta {
                                 namespace: Some(SYSTEM.into()),
@@ -389,6 +429,23 @@ impl Fixture {
                             .iter()
                             .position(|binding| path.ends_with(binding.name))
                             .unwrap();
+                        if slot == 1 && claim_reads == 1 {
+                            match fault {
+                                Fault::PeerRevision => {
+                                    let mut peer = self.maps[1].clone();
+                                    peer.metadata_mut().resource_version = Some("99".into());
+                                    send.send_response(http::Response::new(client::Body::from(
+                                        json::to_vec(&peer).unwrap(),
+                                    )));
+                                    continue;
+                                }
+                                Fault::FailedRead => {
+                                    send.send_error(io::Error::other("lost peer read"));
+                                    continue;
+                                }
+                                _ => {}
+                            }
+                        }
                         json::to_vec(&self.maps[slot])
                     }
                     http::Method::PUT => {
@@ -404,6 +461,10 @@ impl Fixture {
                             .unwrap()
                             .push('x');
                         self.maps[0] = written;
+                        if fault == Fault::LostReply {
+                            send.send_error(io::Error::other("lost write reply"));
+                            continue;
+                        }
                         json::to_vec(&self.maps[0])
                     }
                     http::Method::PATCH => {
@@ -601,8 +662,7 @@ async fn membership_limit_matches_the_selected_installation_on_read_and_write() 
     );
 }
 
-#[tokio::test]
-async fn empty_membership_keeps_ready_until_actual_deallocation() {
+async fn departing() -> Fixture {
     let mut fixture = Fixture::new();
     fixture.pass().await.unwrap();
     fixture.pass().await.unwrap();
@@ -610,24 +670,54 @@ async fn empty_membership_keeps_ready_until_actual_deallocation() {
     fixture.confirm();
     fixture.pass().await.unwrap();
     fixture.pass().await.unwrap();
-    let ready = fixture.claim.device_statuses().unwrap().to_vec();
-    let active = fixture.intent();
-    assert_eq!(active.policy, Policy::Open(default()));
-    let mut grants = active.clone();
+    let mut grants = fixture.intent();
+    assert_eq!(grants.policy, Policy::Open(default()));
     grants.policy = Policy::Open(Members::from([(
         "departed".into(),
         nkeys::KeyPair::new_user().public_key(),
     )]));
     fixture.maps[0] = with_request(fixture.maps[0].clone(), grants);
     fixture.confirm();
-    let before = fixture.maps.clone();
-    fixture.change_reservation = true;
-    assert!(fixture.pass().await.is_err());
-    assert_eq!(fixture.maps, before);
-    fixture.change_reservation = false;
-    fixture.pass().await.unwrap();
+    fixture
+}
+
+#[tokio::test]
+async fn revalidation_rejects_changed_or_incomplete_evidence_before_removal() {
+    for fault in [
+        Fault::Reservation,
+        Fault::Parent,
+        Fault::PeerRevision,
+        Fault::BrokerRestart,
+        Fault::LostConfirmation,
+        Fault::FailedRead,
+    ] {
+        let mut fixture = departing().await;
+        if fault == Fault::Parent {
+            fixture.claim.status.as_mut().unwrap().reserved_for =
+                Some(vec![resourcev1::ResourceClaimConsumerReference {
+                    name: "fabric-set-0".into(),
+                    uid: "gone".into(),
+                    resource: "pods".into(),
+                    ..default()
+                }]);
+        }
+        let before = fixture.maps.clone();
+        assert!(fixture.pass_with(fault).await.is_err(), "{fault:?}");
+        assert_eq!(fixture.maps, before);
+    }
+}
+
+#[tokio::test]
+async fn empty_membership_keeps_ready_until_actual_deallocation() {
+    let mut fixture = departing().await;
+    let ready = fixture.claim.device_statuses().unwrap().to_vec();
+    let active = fixture.intent();
+    assert!(fixture.pass_with(Fault::LostReply).await.is_err());
     assert_eq!(fixture.intent().policy, Policy::Open(default()));
     assert_eq!(fixture.intent().epoch, active.epoch);
+    let before = fixture.maps.clone();
+    assert!(fixture.pass().await.is_err());
+    assert_eq!(fixture.maps, before);
     fixture.confirm();
     fixture.pass().await.unwrap();
     assert_eq!(fixture.claim.device_statuses().unwrap(), ready);

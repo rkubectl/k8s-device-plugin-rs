@@ -1,5 +1,7 @@
 use tokio::time;
 
+use k8s_device_plugin_dra_fabric::Admission;
+use k8s_device_plugin_dra_fabric::MemberAccess;
 use k8s_device_plugin_dra_fabric::Membership;
 use k8s_device_plugin_dra_fabric::Owner;
 
@@ -93,7 +95,12 @@ pub(super) async fn reconcile(
         snapshots.insert(device, observed);
     }
     let result = installation.pool.reconcile(client, snapshots).await;
-    membership(client, installation, &observation, result.is_ok()).await?;
+    let admission = if result.is_ok() {
+        Admission::AllowAdditions
+    } else {
+        Admission::RemovalsOnly
+    };
+    membership(client, installation, &observation, admission).await?;
     result
 }
 
@@ -117,54 +124,44 @@ async fn membership(
     client: &kube::Client,
     installation: &Installation,
     observation: &Observation,
-    allow: bool,
+    admission: Admission,
 ) -> io::Result<()> {
     let records = Record::read(client, installation).await?;
+    // Allocation reconciliation may just have started a full revocation.
+    if records.values().any(|record| {
+        record.backend.state() != &State::Idle && record.policy() == Some(&Policy::Revoke)
+    }) {
+        return Ok(());
+    }
     let eligible = arrivals(client, &records).await?;
-    let mut seen = BTreeSet::new();
-    let mut duplicate = BTreeSet::new();
-    for key in eligible.values().flat_map(|group| group.members().values()) {
-        if !seen.insert(key) {
-            duplicate.insert(key);
-        }
-    }
-    // Commit removals first, even if an unrelated claim blocks new grants.
-    let mut changes = BTreeMap::new();
-    for (device, group) in &eligible {
-        let record = &records[device];
-        let Some(Policy::Open(existing)) = record.policy() else {
+    let mut slots = BTreeMap::new();
+    for (device, record) in &records {
+        if !observation.matches(record) {
             return Err(invalid());
+        }
+        let access = if matches!(record.backend.state(), State::Active(_)) {
+            let eligible = eligible.get(device).ok_or_else(invalid)?.members();
+            let Some(Policy::Open(current)) = record.policy() else {
+                return Err(invalid());
+            };
+            if observation.confirms(record) {
+                MemberAccess::Confirmed { eligible, current }
+            } else {
+                MemberAccess::Awaiting { eligible }
+            }
+        } else {
+            MemberAccess::Inactive
         };
-        if !observation.confirms(record) {
-            continue;
-        }
-        let mut retained = existing.clone();
-        retained
-            .retain(|uid, key| group.members().get(uid) == Some(key) && !duplicate.contains(key));
-        if retained != *existing {
-            changes.insert(device.clone(), retained);
-        }
+        slots.insert(device.clone(), access);
     }
-    if changes.is_empty() && allow {
-        for (device, group) in &eligible {
-            let record = &records[device];
-            if !observation.confirms(record) {
-                return Ok(());
-            }
-            let mut keys = group.members().clone();
-            keys.retain(|_, key| !duplicate.contains(key));
-            if !matches!(record.policy(), Some(Policy::Open(current)) if current == &keys) {
-                changes.insert(device.clone(), keys);
-            }
-        }
-    }
+    let mut changes = installation.pool.plan_access(&slots, admission)?;
     if changes.is_empty() {
         return Ok(());
     }
     let latest = Record::read(client, installation).await?;
     if !Record::unchanged(&records, &latest)
         || arrivals(client, &latest).await? != eligible
-        || Observation::current(client).await?.instance != observation.instance
+        || Observation::current(client).await? != *observation
     {
         return Err(invalid());
     }

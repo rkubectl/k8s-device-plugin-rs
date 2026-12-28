@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) mod access;
+
 /// One fixed set of independent devices behind the same access policy.
 /// Publish and retire the whole pool using a dedicated, stable writer ID.
 #[derive(Clone, Debug)]
@@ -210,6 +212,118 @@ mod tests {
             "fabric",
             NodeOperations::Required,
         )
+    }
+
+    #[test]
+    fn access_requires_the_exact_device_set_and_valid_uids() {
+        let pool = pool(&["a", "b"]).unwrap();
+        let mut slots = BTreeMap::from([("a".parse().unwrap(), MemberAccess::<u8>::Inactive)]);
+        let plan = |slots: &BTreeMap<_, _>| pool.plan_access(slots, Admission::AllowAdditions);
+        assert!(plan(&slots).is_err());
+        slots.insert("b".parse().unwrap(), MemberAccess::Inactive);
+        assert!(plan(&slots).unwrap().is_empty());
+        slots.insert("c".parse().unwrap(), MemberAccess::Inactive);
+        assert!(plan(&slots).is_err());
+        slots.remove("c");
+        let invalid = BTreeMap::from([(String::new(), 1)]);
+        let empty = BTreeMap::new();
+        for (eligible, current) in [(&invalid, &empty), (&empty, &invalid)] {
+            slots.insert(
+                "a".parse().unwrap(),
+                MemberAccess::Confirmed { eligible, current },
+            );
+            assert!(plan(&slots).is_err());
+        }
+    }
+
+    #[test]
+    fn replacement_and_rotation_remove_before_pool_wide_additions() {
+        let pool = pool(&["a", "b"]).unwrap();
+        let a = "a".parse::<DeviceName>().unwrap();
+        let b = "b".parse::<DeviceName>().unwrap();
+        let old = BTreeMap::from([("old".into(), 1), ("rotate".into(), 2), ("stay".into(), 3)]);
+        let retained = BTreeMap::from([("stay".into(), 3)]);
+        let next = BTreeMap::from([("new".into(), 1), ("rotate".into(), 4), ("stay".into(), 3)]);
+        let empty = BTreeMap::new();
+        let peer = BTreeMap::from([("peer".into(), 5)]);
+        let plan = |first, second, admission| {
+            let slots = BTreeMap::from([
+                (
+                    b.clone(),
+                    MemberAccess::Confirmed {
+                        eligible: &peer,
+                        current: second,
+                    },
+                ),
+                (a.clone(), first),
+            ]);
+            pool.plan_access(&slots, admission).unwrap()
+        };
+        let confirmed = |current| MemberAccess::Confirmed {
+            eligible: &next,
+            current,
+        };
+        let allow = Admission::AllowAdditions;
+        for mode in [allow, Admission::RemovalsOnly] {
+            assert_eq!(
+                plan(confirmed(&old), &empty, mode),
+                BTreeMap::from([(a.clone(), retained.clone())])
+            );
+        }
+        assert!(plan(MemberAccess::Awaiting { eligible: &next }, &empty, allow).is_empty());
+        assert!(plan(confirmed(&retained), &empty, Admission::RemovalsOnly).is_empty());
+        assert_eq!(
+            plan(confirmed(&retained), &empty, allow),
+            BTreeMap::from([(a.clone(), next.clone()), (b.clone(), peer.clone())])
+        );
+        assert!(plan(confirmed(&next), &peer, allow).is_empty());
+        assert_eq!(
+            plan(
+                MemberAccess::Confirmed {
+                    eligible: &empty,
+                    current: &next
+                },
+                &peer,
+                allow
+            )[&a],
+            empty
+        );
+    }
+
+    #[test]
+    fn duplicate_access_is_excluded_even_on_an_unconfirmed_peer() {
+        let pool = pool(&["a", "b"]).unwrap();
+        let a = "a".parse::<DeviceName>().unwrap();
+        let current = BTreeMap::from([("one".into(), 1), ("two".into(), 2), ("stay".into(), 3)]);
+        let mut eligible = current.clone();
+        eligible.insert("another".into(), 1);
+        let conflicting = BTreeMap::from([("peer".into(), 2)]);
+        let empty = BTreeMap::new();
+        let retained = BTreeMap::from([("stay".into(), 3)]);
+        for peer in [
+            MemberAccess::Awaiting {
+                eligible: &conflicting,
+            },
+            MemberAccess::Confirmed {
+                eligible: &conflicting,
+                current: &empty,
+            },
+        ] {
+            let slots = BTreeMap::from([
+                (
+                    a.clone(),
+                    MemberAccess::Confirmed {
+                        eligible: &eligible,
+                        current: &current,
+                    },
+                ),
+                ("b".parse().unwrap(), peer),
+            ]);
+            assert_eq!(
+                pool.plan_access(&slots, Admission::AllowAdditions).unwrap(),
+                BTreeMap::from([(a.clone(), retained.clone())])
+            );
+        }
     }
 
     #[test]

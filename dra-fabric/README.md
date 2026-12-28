@@ -252,6 +252,54 @@ backend owner, epoch and revision. The caller handles authentication and
 confirmed revocation before granting replacements. Membership changes alone
 leave an active allocation intact, even when the last Pod departs.
 
+## Planning member access
+
+Use [`FabricPool::plan_access`] after allocation reconciliation and fresh
+backend reads. Present every configured slot. Mark slots outside enrollment
+inactive and give outstanding operations their current eligible candidates
+as [`MemberAccess::Awaiting`]. Even an unconfirmed peer can present a
+conflicting identity. Abort the pass on failed reads.
+
+```rust
+use std::collections::BTreeMap;
+
+use k8s_device_plugin_dra_controller::NodeOperations;
+use k8s_device_plugin_dra_fabric::Admission;
+use k8s_device_plugin_dra_fabric::FabricPool;
+use k8s_device_plugin_dra_fabric::FabricSlot;
+use k8s_device_plugin_dra_fabric::MemberAccess;
+
+let slot = FabricSlot::new(
+    "fabric.example.com".parse()?, "island-a".parse()?, "slot-0".parse()?,
+    "fabric-example", "fabric", NodeOperations::Required,
+)?;
+let device = slot.device().clone();
+let pool = FabricPool::from(slot);
+// Public, exclusive endpoint identities keyed by Pod UID.
+let current = BTreeMap::from([("old".into(), 7u16)]);
+let eligible = BTreeMap::from([("new".into(), 7u16)]);
+let slots = BTreeMap::from([(device.clone(), MemberAccess::Confirmed {
+    eligible: &eligible, current: &current,
+})]);
+let changes = pool.plan_access(&slots, Admission::AllowAdditions)?;
+assert!(changes[&device].is_empty()); // Remove the old grant first.
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+In a controller, borrow `eligible` from `Membership::members()`. Validate
+each public identity against trusted backend data. An endpoint identifier
+must distinguish participants even on the same worker. Supply `current`
+only after the backend proves that the exact request took effect, including
+termination of removed access. Select `Admission::RemovalsOnly` if allocation
+reconciliation failed. A pending full revocation takes priority over planning.
+
+Each changed device gets a complete target map. Recheck the entire membership,
+record set and backend confirmations before conditionally submitting targets.
+Discard the plan on any mismatch, timeout or conflict. Recompute after
+confirmation before adding replacements anywhere in the pool. An empty
+decision can mean the backend is still working. Always follow the separate
+drain and withdrawal protocol.
+
 ## Backend contract
 
 * Run one active writer with a stable dedicated ID. Enforce the namespace

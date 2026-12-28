@@ -75,8 +75,13 @@ generated names by prefix. Neither option grants Pod list, watch or write.
 The controller uses [dra-fabric membership discovery](../../../dra-fabric/README.md#discovering-the-pods-sharing-a-slot)
 to check the Ready allocation, reservations, controlling workload UID,
 Pod UID and service account. The example verifies successful init, the
-arrival's claim UID and epoch, and the public key. It rejects duplicate
-keys across both accounts and rechecks membership before changing access.
+arrival's claim UID and epoch, and the public key. The
+[pool access planner](../../../dra-fabric/README.md#planning-member-access)
+excludes duplicate keys across both accounts and separates departures
+from additions. The controller rechecks both records, complete membership
+observations and broker confirmations before issuing conditional requests.
+Only the broker can confirm that a key and its sessions are gone. Outstanding
+requests survive controller restarts and block further grants.
 Use trusted workload authors and restrict parent and Pod mutations.
 Owner references and termination messages are insufficient to authenticate
 an untrusted author. A failed API read defers a change until a fresh pass.
