@@ -2,6 +2,7 @@
 //! The lock models atomic device commands, never a lock held by the worker
 //! across I/O. A real device must retain this state independently of the RPC.
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
 
@@ -13,8 +14,24 @@ use k8s_device_plugin_dra_fabric::FabricAttachment;
 
 #[derive(Debug, Default)]
 struct State {
-    active: BTreeMap<DeviceName, FabricAttachment>,
+    grants: BTreeMap<DeviceName, Grant>,
+    used_epochs: BTreeSet<(DeviceName, String)>,
     nodes: BTreeMap<&'static str, History>,
+}
+
+// Admission closes on request. The device can still forward traffic until
+// it completes the operation, even if every worker has disconnected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Access {
+    Open,
+    Revoking,
+    Disabled,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Grant {
+    binding: FabricAttachment,
+    pub(super) access: Access,
 }
 
 #[derive(Debug, Default)]
@@ -46,8 +63,22 @@ pub(super) struct Record {
 }
 
 impl State {
+    fn active(&self, device: &DeviceName) -> io::Result<&FabricAttachment> {
+        self.grants
+            .get(device)
+            .filter(|grant| grant.access == Access::Open)
+            .map(|grant| &grant.binding)
+            .ok_or_else(|| io::Error::other("inactive device"))
+    }
+
+    fn forwards(&self, binding: &FabricAttachment) -> bool {
+        self.grants
+            .get(&binding.device)
+            .is_some_and(|grant| grant.binding == *binding && grant.access != Access::Disabled)
+    }
+
     fn authorize(&self, binding: &FabricAttachment) -> io::Result<()> {
-        if self.active.get(&binding.device) != Some(binding) || binding.epoch.is_empty() {
+        if self.active(&binding.device)? != binding {
             return Err(io::Error::other("allocation is no longer active"));
         }
         Ok(())
@@ -108,8 +139,79 @@ impl Simulation {
         }
     }
 
-    pub(super) fn activate(&self, binding: FabricAttachment) {
-        self.0.lock().active.insert(binding.device.clone(), binding);
+    pub(super) fn read(&self, expected: &FabricAttachment) -> io::Result<Grant> {
+        self.0
+            .lock()
+            .grants
+            .get(&expected.device)
+            .filter(|grant| grant.binding == *expected)
+            .cloned()
+            .ok_or_else(|| io::Error::other("missing or changed allocation"))
+    }
+
+    // None is valid only for initial provisioning. Replacements must carry
+    // the observed confirmation for this exact slot and previous allocation.
+    pub(super) fn activate(
+        &self,
+        previous: Option<&Grant>,
+        binding: FabricAttachment,
+    ) -> io::Result<()> {
+        let mut state = self.0.lock();
+        if state.grants.get(&binding.device) != previous
+            || previous.is_some_and(|old| {
+                old.access != Access::Disabled
+                    || old.binding.driver != binding.driver
+                    || old.binding.pool != binding.pool
+            })
+        {
+            return Err(io::Error::other("previous revocation is not confirmed"));
+        }
+        if binding.epoch.is_empty()
+            || !state
+                .used_epochs
+                .insert((binding.device.clone(), binding.epoch.clone()))
+        {
+            return Err(io::Error::other("missing or reused allocation epoch"));
+        }
+        state.grants.insert(
+            binding.device.clone(),
+            Grant {
+                binding,
+                access: Access::Open,
+            },
+        );
+        Ok(())
+    }
+
+    fn transition(&self, observed: &Grant, from: Access, to: Access) -> io::Result<()> {
+        let mut state = self.0.lock();
+        let grant = state
+            .grants
+            .get_mut(&observed.binding.device)
+            .filter(|current| **current == *observed && current.access == from)
+            .ok_or_else(|| io::Error::other("stale revocation command"))?;
+        grant.access = to;
+        Ok(())
+    }
+
+    pub(super) fn revoke(&self, observed: &Grant) -> io::Result<()> {
+        self.transition(observed, Access::Open, Access::Revoking)
+    }
+
+    // Only the simulated device can declare that traffic has stopped.
+    pub(super) fn disable(&self, request: &Grant) -> io::Result<()> {
+        self.transition(request, Access::Revoking, Access::Disabled)
+    }
+
+    pub(super) fn forwards(&self, binding: &FabricAttachment) -> bool {
+        self.0.lock().forwards(binding)
+    }
+
+    pub(super) fn connected(&self, endpoint: &Record) -> bool {
+        let mut state = self.0.lock();
+        endpoint.phase == Phase::Attached
+            && state.forwards(&endpoint.binding)
+            && state.current(endpoint).is_ok()
     }
 
     pub(super) fn drain(&self, target: &Record) -> io::Result<()> {
@@ -132,12 +234,7 @@ pub struct Local {
 
 impl Local {
     pub(super) fn active(&self, device: &DeviceName) -> io::Result<FabricAttachment> {
-        self.state
-            .lock()
-            .active
-            .get(device)
-            .cloned()
-            .ok_or_else(|| io::Error::other("inactive device"))
+        self.state.lock().active(device).cloned()
     }
 
     pub(super) fn observe(&self, claim: &ClaimRef) -> io::Result<Option<Record>> {
@@ -272,7 +369,7 @@ async fn invalid_generation_blocks_both_operations_without_resetting_history() {
     let sim = Simulation::new(["left"]);
     let binding = super::allocation("bus", "slot-0").unwrap();
     let claim = super::claim_ref(&binding.owner);
-    sim.activate(binding.clone());
+    sim.activate(None, binding.clone()).unwrap();
     let local = sim.node("left");
     local.attach(&claim, &binding).await.unwrap();
     let mut corrupt = local.observe(&claim).unwrap().unwrap();

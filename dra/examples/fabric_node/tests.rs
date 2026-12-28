@@ -40,6 +40,67 @@ fn bus() -> FabricAttachment {
     allocation("bus", "slot-0").unwrap()
 }
 
+k8s_openapi::k8s_if_ge_1_37! {
+    #[test]
+    fn skip_all_transfer_needs_no_worker() {
+        controller_only().unwrap();
+    }
+}
+
+#[test]
+fn transfer_requires_exact_device_confirmation_across_controller_restarts() {
+    let sim = Simulation::new([]);
+    let old = bus();
+    let mut next = bus();
+    next.epoch = "store:2".into();
+    let peer = allocation("peer", "slot-1").unwrap();
+    sim.activate(None, old.clone()).unwrap();
+    sim.activate(None, peer.clone()).unwrap();
+    let open = sim.read(&old).unwrap();
+    assert!(sim.disable(&open).is_err());
+    assert!(sim.activate(None, next.clone()).is_err());
+    assert!(sim.activate(Some(&open), next.clone()).is_err());
+    assert!(revoke_once(&sim, &old).unwrap().is_none());
+
+    // A new controller pass has only the observed state after a lost reply.
+    assert!(revoke_once(&sim, &old).unwrap().is_none());
+    let request = sim.read(&old).unwrap();
+    assert!(sim.activate(Some(&request), next.clone()).is_err());
+    assert!(sim.revoke(&open).is_err());
+    assert!(sim.forwards(&old));
+    assert!(!sim.forwards(&next));
+    assert!(sim.forwards(&peer));
+
+    sim.disable(&request).unwrap();
+    assert!(!sim.forwards(&old));
+    assert!(!sim.forwards(&next));
+    let confirmed = revoke_once(&sim, &old).unwrap().unwrap();
+    assert!(sim.activate(Some(&request), next.clone()).is_err());
+    assert!(sim.activate(Some(&confirmed), old.clone()).is_err());
+    assert!(sim.activate(Some(&confirmed), peer.clone()).is_err());
+    sim.activate(Some(&confirmed), next.clone()).unwrap();
+
+    assert!(revoke_once(&sim, &old).is_err());
+    assert_eq!(sim.read(&next).unwrap().access, Access::Open);
+    assert!(sim.revoke(&open).is_err());
+    assert!(sim.disable(&request).is_err());
+    assert!(sim.activate(Some(&confirmed), next.clone()).is_err());
+    assert!(sim.forwards(&next));
+    assert!(sim.forwards(&peer));
+    assert!(!sim.forwards(&old));
+
+    sim.revoke(&sim.read(&next).unwrap()).unwrap();
+    sim.disable(&sim.read(&next).unwrap()).unwrap();
+    let latest = sim.read(&next).unwrap();
+    let mut third = bus();
+    third.epoch = "store:3".into();
+    assert!(sim.activate(Some(&latest), old).is_err());
+    assert!(sim.activate(Some(&confirmed), third.clone()).is_err());
+    sim.activate(Some(&latest), third.clone()).unwrap();
+    assert!(sim.forwards(&third));
+    assert!(sim.forwards(&peer));
+}
+
 fn resolved(binding: &FabricAttachment) -> ResolvedClaim {
     ResolvedClaim {
         claim: claim_ref(&binding.owner),
@@ -181,7 +242,7 @@ async fn interrupt(sim: &Simulation, phase: Phase) -> Record {
 #[tokio::test]
 async fn conditional_commands_cannot_cross_retirement_or_reuse() {
     let sim = Simulation::new(["left"]);
-    sim.activate(bus());
+    sim.activate(None, bus()).unwrap();
     let local = sim.node("left");
     let claim = claim_ref(&bus().owner);
     let pending = interrupt(&sim, Phase::Attaching).await;
@@ -199,12 +260,16 @@ async fn conditional_commands_cannot_cross_retirement_or_reuse() {
     assert!(sim.drain(&pending).is_err());
     assert!(local.detach(&claim).await.is_err());
     assert_eq!(local.observe(&claim).unwrap().unwrap(), current);
+    assert!(sim.connected(&current));
     sim.drain(&current).unwrap();
     local.detach(&claim).await.unwrap();
     prepare(sim.node("left"), &bus()).await.unwrap();
     assert!(sim.drain(&current).is_err());
     assert!(local.detach(&claim).await.is_err());
-    assert_ne!(local.observe(&claim).unwrap().unwrap(), current);
+    let replacement = local.observe(&claim).unwrap().unwrap();
+    assert_ne!(replacement, current);
+    assert!(!sim.connected(&current));
+    assert!(sim.connected(&replacement));
     assert_eq!(local.effects(), 2);
 }
 
@@ -214,14 +279,14 @@ async fn missing_and_conflicting_evidence_fails_closed() {
     let local = sim.node("left");
     let mut claim = claim_ref(&bus().owner);
     assert!(prepare(sim.node("left"), &bus()).await.is_err());
-    sim.activate(bus());
+    sim.activate(None, bus()).unwrap();
     assert!(prepare(sim.node("unknown"), &bus()).await.is_err());
     assert!(sim.node("unknown").detach(&claim).await.is_err());
     prepare(sim.node("left"), &bus()).await.unwrap();
     let before = local.observe(&claim).unwrap();
     let mut new = bus();
     new.epoch = "store:2".into();
-    sim.activate(new.clone());
+    transfer(&sim, &bus(), &new).unwrap();
     assert!(prepare(sim.node("left"), &new).await.is_err());
     assert_eq!(local.observe(&claim).unwrap(), before);
     claim.name = "other".into();
@@ -233,7 +298,7 @@ async fn missing_and_conflicting_evidence_fails_closed() {
 async fn policy_identity_and_deletion_are_checked_before_local_work() {
     let sim = Simulation::new(["left"]);
     let local = sim.node("left");
-    sim.activate(bus());
+    sim.activate(None, bus()).unwrap();
     let (client, api) = mock_kube_client();
     let skip = worker(client, pool(NodeOperations::SkipAll), sim.node("left"));
     let claim = resolved(&bus());
@@ -256,19 +321,41 @@ async fn policy_identity_and_deletion_are_checked_before_local_work() {
     assert!(result[&claim.claim].is_err());
     assert!(result[&wrong.claim].is_err());
 
-    let mut mismatch = bus();
+    let mut expected = bus();
+    expected.epoch = "store:2".into();
+    let mut mismatch = expected.clone();
     mismatch.owner.uid = "unrelated".into();
-    sim.activate(mismatch);
-    assert!(prepare(sim.node("left"), &bus()).await.is_err());
+    transfer(&sim, &bus(), &mismatch).unwrap();
+    assert!(prepare(sim.node("left"), &expected).await.is_err());
     assert!(local.observe(&claim.claim).unwrap().is_none());
     assert_eq!(local.effects(), 0);
+}
+
+#[tokio::test]
+async fn revocation_stops_inflight_attach_before_the_device_disables_traffic() {
+    let sim = Simulation::new(["left", "right"]);
+    sim.activate(None, bus()).unwrap();
+    prepare(sim.node("right"), &bus()).await.unwrap();
+    let claim = claim_ref(&bus().owner);
+    let peer = sim.node("right").observe(&claim).unwrap().unwrap();
+    let late = interrupt(&sim, Phase::Attaching).await;
+    let local = sim.node("left");
+    assert!(revoke_once(&sim, &bus()).unwrap().is_none());
+    assert!(sim.connected(&peer));
+    assert!(local.commit(&late).is_err());
+    assert!(prepare(sim.node("left"), &bus()).await.is_err());
+    assert_eq!(local.effects(), 0);
+    sim.disable(&sim.read(&bus()).unwrap()).unwrap();
+    assert!(!sim.connected(&peer));
+    assert!(local.commit(&late).is_err());
+    assert_eq!(local.observe(&claim).unwrap().unwrap(), late);
 }
 
 #[tokio::test]
 async fn ownership_checked_at_commit_and_again_before_reply() {
     for phase in [Phase::Attaching, Phase::Attached] {
         let sim = Simulation::new(["left"]);
-        sim.activate(bus());
+        sim.activate(None, bus()).unwrap();
         let local = sim.node("left");
         let (client, api) = mock_kube_client();
         let worker = worker(client, pool(NodeOperations::Required), sim.node("left"));
@@ -282,7 +369,7 @@ async fn ownership_checked_at_commit_and_again_before_reply() {
         .await;
         let mut replacement = bus();
         replacement.epoch = "store:2".into();
-        sim.activate(replacement);
+        transfer(&sim, &bus(), &replacement).unwrap();
         assert!(prepare.await[&claim.claim].is_err());
         assert_eq!(local.observe(&claim.claim).unwrap().unwrap(), target);
         assert_eq!(local.effects(), usize::from(phase == Phase::Attached));
@@ -293,7 +380,7 @@ async fn ownership_checked_at_commit_and_again_before_reply() {
 async fn cancelled_and_concurrent_prepares_converge_after_revalidation() {
     for phase in [Phase::Attaching, Phase::Attached] {
         let sim = Simulation::new(["left"]);
-        sim.activate(bus());
+        sim.activate(None, bus()).unwrap();
         let local = sim.node("left");
         interrupt(&sim, phase).await;
         assert_eq!(local.effects(), usize::from(phase == Phase::Attached));
@@ -317,7 +404,7 @@ async fn cancelled_and_concurrent_prepares_converge_after_revalidation() {
 async fn interrupted_detach_is_repeatable_and_local() {
     for phase in [Phase::Detaching, Phase::Empty] {
         let sim = Simulation::new(["left", "right"]);
-        sim.activate(bus());
+        sim.activate(None, bus()).unwrap();
         let claim = claim_ref(&bus().owner);
         let left = sim.node("left");
         let right = sim.node("right");

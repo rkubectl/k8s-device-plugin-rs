@@ -1,4 +1,4 @@
-//! A Required-mode worker and a cluster-free device recovery exercise.
+//! A Required-mode worker and cluster-free exercises for both deployment modes.
 use std::collections::BTreeMap;
 use std::io;
 
@@ -13,6 +13,8 @@ use k8s_device_plugin_dra_fabric::FabricAttachment;
 use k8s_device_plugin_dra_fabric::FabricPool;
 use k8s_device_plugin_dra_fabric::Owner;
 
+use device::Access;
+use device::Grant;
 use device::Local;
 use device::Simulation;
 
@@ -100,15 +102,58 @@ fn claim_ref(owner: &Owner) -> ClaimRef {
     }
 }
 
+// One controller pass. After a restart or lost reply the device alone
+// determines whether to submit, wait or return evidence for replacement.
+fn revoke_once(sim: &Simulation, old: &FabricAttachment) -> io::Result<Option<Grant>> {
+    let observed = sim.read(old)?;
+    match observed.access {
+        Access::Open => sim.revoke(&observed)?,
+        Access::Revoking => {}
+        Access::Disabled => return Ok(Some(observed)),
+    }
+    Ok(None)
+}
+
+fn transfer(sim: &Simulation, old: &FabricAttachment, next: &FabricAttachment) -> io::Result<()> {
+    assert!(sim.forwards(old));
+    assert!(revoke_once(sim, old)?.is_none());
+    let pending = sim.read(old)?;
+    assert!(sim.forwards(old));
+    assert!(revoke_once(sim, old)?.is_none());
+    assert!(!sim.forwards(next));
+
+    sim.disable(&pending)?;
+    let confirmed =
+        revoke_once(sim, old)?.ok_or_else(|| io::Error::other("revocation still pending"))?;
+    assert!(!sim.forwards(old));
+    assert!(!sim.forwards(next));
+    sim.activate(Some(&confirmed), next.clone())?;
+    assert!(!sim.forwards(old));
+    assert!(sim.forwards(next));
+    Ok(())
+}
+
+k8s_openapi::k8s_if_ge_1_37! {
+    fn controller_only() -> io::Result<()> {
+        let sim = Simulation::new([]);
+        let old = allocation("bus", "slot-0")?;
+        sim.activate(None, old.clone())?;
+        let mut next = old.clone();
+        next.epoch = "store:2".into();
+        transfer(&sim, &old, &next)?;
+        println!("SkipAll: transferred access without a worker");
+        Ok(())
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> io::Result<()> {
-    // The executable exercises the device protocol alone. The tests also
-    // drive worker() through the actual validation and metadata paths.
+    // The tests also drive worker() through validation and metadata publication.
     let simulation = Simulation::new(["left"]);
     let local = simulation.node("left");
     let binding = allocation("bus", "slot-0")?;
     let claim = claim_ref(&binding.owner);
-    simulation.activate(binding.clone());
+    simulation.activate(None, binding.clone())?;
     local.attach(&claim, &binding).await?;
     local.detach(&claim).await?;
     local.attach(&claim, &binding).await?;
@@ -116,8 +161,17 @@ async fn main() -> io::Result<()> {
     let current = local
         .observe(&claim)?
         .ok_or_else(|| io::Error::other("missing endpoint"))?;
+    assert!(simulation.connected(&current));
+    let mut next = allocation("replacement", "slot-0")?;
+    next.epoch = "store:2".into();
+    transfer(&simulation, &binding, &next)?;
+    assert!(!simulation.connected(&current));
+    assert!(local.detach(&claim).await.is_err());
     simulation.drain(&current)?;
     simulation.node("left").detach(&claim).await?;
     println!("Reused endpoint survived ambiguous cleanup and retired after drain");
+    k8s_openapi::k8s_if_ge_1_37! {
+        controller_only()?;
+    }
     Ok(())
 }

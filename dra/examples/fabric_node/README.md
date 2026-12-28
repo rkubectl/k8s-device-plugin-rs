@@ -29,13 +29,39 @@ parking_lot = "0.13"
 tokio = { version = "1", features = ["macros", "rt"] }
 ```
 
-The binary simulates reattachment and safe cleanup. To integrate the hook,
+The binary simulates reattachment, transfer and safe cleanup. On 1.37 it
+also transfers access in a separate simulation with no workers. To integrate the hook,
 use the controller's pool configuration, a read-only claim client and
 a node-scoped device handle. Supply `worker(client, pool, local)` to
 `DraPluginService::new` as in the service tests. For a real kubelet, follow
 the [runtime setup and dependency override](../../README.md#compatibility-and-dependency-override).
 Keep the controller's allocation fences, readiness checks and removal
 barrier. The worker never changes shared ownership, membership or readiness.
+
+## Transferring an allocation
+
+The controller must establish that an allocation can be released before
+starting this sequence. The example begins at that point. Each call to
+`revoke_once` reads the device again, including after a lost reply.
+
+| Observed allocation | Existing path | New attachments | Controller action |
+| --- | --- | --- | --- |
+| Open | Usable | Allowed after validation | Request revocation of this exact binding |
+| Revoking | Still usable | Rejected | Wait for the device |
+| Disabled | Blocked | Rejected | Use this confirmation to conditionally activate a fresh epoch |
+
+The simulator separates submission from the device disabling the path.
+Its access probes check the effective grant and, for a local endpoint,
+the exact attached handle. A missing record or changed binding fails the
+controller pass. A delayed completion cannot disable another allocation.
+The simulator remembers used epochs per slot. Real devices need an
+equivalent uniqueness guarantee across restarts and replacement.
+
+For a real backend, report successful `FabricSnapshot::release` and Idle
+only after confirming all paths have stopped. Preserve the normal Pending
+and Ready sequence for the new owner. The simulator collapses acquisition
+into one conditional step to isolate the transfer check. The controller-only
+exercise assumes the cluster has already verified optional node operations.
 
 ## Device guarantees
 
@@ -66,6 +92,12 @@ device. The runtime's metadata journal can be absent after a successful
 attach because the driver hook runs first.
 
 ## When cleanup must wait
+
+An offline worker can retain an attached record and CDI files after the
+device cuts access. The replacement can use another UID while cleanup
+waits. For the same UID the worker first has to retire the old record.
+Global revocation never supplies local drain authority. Conversely, one
+worker removing its own endpoint cannot confirm global revocation.
 
 Unprepare carries only a claim reference. The first binding can retire
 conditionally. Once that UID has been attached again, even within the
