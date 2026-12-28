@@ -117,6 +117,9 @@ conditionally attach only to that owner and epoch. Make repeated prepare
 idempotent and recover local work after cancellation, restart or CDI failure.
 Unprepare has no epoch. Remove only local artifacts and never release the
 shared device. A UID alone cannot distinguish successive allocations.
+The [recoverable node example](https://github.com/rkubectl/k8s-device-plugin-rs/tree/main/dra/examples/fabric_node)
+shows how to replay a local effect after a lost reply or failed CDI write
+and how to preserve a replacement endpoint until its owner confirms drain.
 
 ## Independent slots in one pool
 

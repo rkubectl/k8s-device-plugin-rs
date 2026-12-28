@@ -196,6 +196,8 @@ tokio = { version = "1", features = ["macros", "rt"] }
 MANIFEST
             cp "$repo_root/dra-fabric/examples/consumer.rs" src/main.rs
             cargo run
+            cp "$repo_root/dra/examples/fabric_node/main.rs" "$repo_root/dra/examples/fabric_node/device.rs" src/
+            cargo run
         fi
         if [ "$mode" = controller ] || [ "$mode" = fabric ]; then
             cargo tree --locked --edges normal,build --prefix none > controller.tree
