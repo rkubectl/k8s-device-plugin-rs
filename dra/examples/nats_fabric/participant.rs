@@ -446,4 +446,7 @@ pub(super) async fn drain() -> io::Result<()> {
 }
 
 #[cfg(test)]
+pub(super) use tests::consumer_with_key;
+
+#[cfg(test)]
 mod tests;

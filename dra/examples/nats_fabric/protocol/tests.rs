@@ -43,19 +43,24 @@ pub(crate) fn active_record<'a>(
 }
 
 fn map(state: &State, counter: u64) -> corev1::ConfigMap {
+    slot_map(0, state, counter)
+}
+
+fn slot_map(index: usize, state: &State, counter: u64) -> corev1::ConfigMap {
+    let binding = PAIR[index];
     let slot = json::json!({
         "version": 1,
         "driver": DRIVER,
         "pool": POOL,
-        "device": SLOT,
+        "device": binding.device,
         "counter": counter,
         "state": state
     });
     corev1::ConfigMap {
         metadata: metav1::ObjectMeta {
             namespace: Some(SYSTEM.into()),
-            name: Some(PAIR[0].name.into()),
-            uid: Some("store".into()),
+            name: Some(binding.name.into()),
+            uid: Some(["store", "other"][index].into()),
             resource_version: Some("42".into()),
             ..default()
         },
@@ -258,6 +263,8 @@ enum Fault {
 struct Fixture {
     maps: [corev1::ConfigMap; 2],
     claim: resourcev1::ResourceClaim,
+    peer: Option<resourcev1::ResourceClaim>,
+    pods: BTreeMap<String, corev1::Pod>,
     observed: Observation,
 }
 
@@ -265,11 +272,6 @@ impl Fixture {
     fn new() -> Self {
         let mut observed = observation();
         observed.slots.insert("slot-1".into(), "other".into());
-        let mut other = map(&State::Idle, 0);
-        other.metadata_mut().uid = Some("other".into());
-        other.metadata_mut().name = Some(PAIR[1].name.into());
-        let data = other.data.as_mut().unwrap().get_mut("slot.json").unwrap();
-        *data = data.replace(SLOT, "slot-1");
         let mut claim = kube_mock::resource_claim(
             "fabric-a",
             FIRST,
@@ -283,8 +285,10 @@ impl Fixture {
         result.binding_conditions = Some(vec!["fabric.example.com/Ready".into()]);
         result.binding_failure_conditions = Some(vec!["fabric.example.com/Failed".into()]);
         Self {
-            maps: [map(&State::Idle, 0), other],
+            maps: [map(&State::Idle, 0), slot_map(1, &State::Idle, 0)],
             claim,
+            peer: None,
+            pods: default(),
             observed,
         }
     }
@@ -296,7 +300,11 @@ impl Fixture {
     }
 
     fn intent(&self) -> Request {
-        let raw = &self.maps[0].data.as_ref().unwrap()[INTENT];
+        self.intent_at(0)
+    }
+
+    fn intent_at(&self, slot: usize) -> Request {
+        let raw = &self.maps[slot].data.as_ref().unwrap()[INTENT];
         let Action::Apply(r) = json::from_str::<Intent>(raw).unwrap().action else {
             panic!("no operation")
         };
@@ -334,9 +342,17 @@ impl Fixture {
                         assert!(!listed);
                         listed = true;
                         json::to_vec(&k8s_openapi::List {
-                            items: vec![self.claim.clone()],
+                            items: std::iter::once(&self.claim)
+                                .chain(&self.peer)
+                                .cloned()
+                                .collect(),
                             ..default()
                         })
+                    }
+                    http::Method::GET
+                        if path.ends_with("/fabric-second/resourceclaims/fabric-a") =>
+                    {
+                        json::to_vec(self.peer.as_ref().unwrap())
                     }
                     http::Method::GET if path.ends_with("/resourceclaims/fabric-a") => {
                         claim_reads += 1;
@@ -371,6 +387,12 @@ impl Fixture {
                                 .status,
                             "True"
                         );
+                        if let Some(pod) = self.pods.get(path.rsplit('/').next().unwrap()) {
+                            send.send_response(http::Response::new(client::Body::from(
+                                json::to_vec(pod).unwrap(),
+                            )));
+                            continue;
+                        }
                         let status =
                             kube::core::Status::failure("absent", "NotFound").with_code(404);
                         send.send_response(
@@ -449,23 +471,26 @@ impl Fixture {
                         json::to_vec(&self.maps[slot])
                     }
                     http::Method::PUT => {
-                        assert!(path.ends_with(PAIR[0].name));
-                        assert!(listed || self.intent().policy == Policy::Revoke);
+                        let slot = PAIR
+                            .iter()
+                            .position(|binding| path.ends_with(binding.name))
+                            .unwrap();
+                        assert!(listed || self.intent_at(slot).policy == Policy::Revoke);
                         let body = request.into_body().collect().await.unwrap().to_bytes();
                         let mut written = json::from_slice::<corev1::ConfigMap>(&body).unwrap();
-                        assert_eq!(written.metadata(), self.maps[0].metadata());
+                        assert_eq!(written.metadata(), self.maps[slot].metadata());
                         written
                             .metadata_mut()
                             .resource_version
                             .as_mut()
                             .unwrap()
                             .push('x');
-                        self.maps[0] = written;
+                        self.maps[slot] = written;
                         if fault == Fault::LostReply {
                             send.send_error(io::Error::other("lost write reply"));
                             continue;
                         }
-                        json::to_vec(&self.maps[0])
+                        json::to_vec(&self.maps[slot])
                     }
                     http::Method::PATCH => {
                         assert!(listed && path.ends_with("/resourceclaims/fabric-a/status"));
@@ -679,6 +704,94 @@ async fn departing() -> Fixture {
     fixture.maps[0] = with_request(fixture.maps[0].clone(), grants);
     fixture.confirm();
     fixture
+}
+
+#[tokio::test]
+async fn interrupted_removals_resume_on_the_confirmed_peer() {
+    let mut fixture = departing().await;
+    let mut peer = fixture.claim.clone();
+    peer.metadata_mut().namespace = Some(SECOND.into());
+    peer.metadata_mut().uid = Some("peer".into());
+    peer.allocation_results_mut().unwrap()[0].device = "slot-1".into();
+    let status = &mut peer.status.as_mut().unwrap().devices.as_mut().unwrap()[0];
+    status.device = "slot-1".into();
+    let data = &mut status.data.as_mut().unwrap().0;
+    data["fabricID"] = "peer".into();
+    data["allocationEpoch"] = "other:1".into();
+    let owner = Owner::try_from(&peer).unwrap();
+    fixture.peer = Some(peer);
+
+    let other = slot_map(1, &State::Active(owner.clone()), 1);
+    let grants = Request {
+        device: "slot-1".into(),
+        owner: Some(owner),
+        epoch: "other:1".into(),
+        ..request(Policy::Open(Members::from([(
+            "gone".into(),
+            nkeys::KeyPair::new_user().public_key(),
+        )])))
+    };
+    fixture.maps[1] = with_request(other, grants.clone());
+    fixture
+        .observed
+        .confirmed
+        .insert("slot-1".into(), grants.clone());
+
+    assert!(fixture.pass_with(Fault::LostReply).await.is_err());
+    assert_eq!(fixture.intent().policy, Policy::Open(default()));
+    assert_eq!(fixture.intent_at(1), grants);
+    let first = fixture.maps[0].clone();
+    // The first slot is still unconfirmed. Only the peer can make progress.
+    assert!(fixture.pass().await.is_err());
+    assert_eq!(fixture.maps[0], first);
+    assert_eq!(fixture.intent_at(1).policy, Policy::Open(default()));
+    let pending = fixture.maps.clone();
+    fixture.confirm();
+    fixture
+        .observed
+        .confirmed
+        .insert("slot-1".into(), fixture.intent_at(1));
+    fixture.pass().await.unwrap();
+    assert_eq!(fixture.maps, pending);
+}
+
+#[tokio::test]
+async fn duplicate_arrival_revokes_the_existing_key_until_unique() {
+    let mut fixture = departing().await;
+    let Policy::Open(keys) = fixture.intent().policy else {
+        unreachable!()
+    };
+    let key = &keys["departed"];
+    for (name, uid) in [("fabric-a-left", "departed"), ("fabric-a-right", "new")] {
+        fixture
+            .claim
+            .status
+            .as_mut()
+            .unwrap()
+            .reserved_for
+            .get_or_insert_default()
+            .push(resourcev1::ResourceClaimConsumerReference {
+                name: name.into(),
+                uid: uid.into(),
+                resource: "pods".into(),
+                ..default()
+            });
+        fixture.pods.insert(
+            name.into(),
+            participant::consumer_with_key(participant::PAIRS[0], name, uid, None, key.clone()),
+        );
+    }
+    fixture.pass().await.unwrap();
+    assert_eq!(fixture.intent().policy, Policy::Open(default()));
+    fixture.pods.remove("fabric-a-left");
+    assert!(fixture.pass().await.is_err());
+    assert_eq!(fixture.intent().policy, Policy::Open(default()));
+    fixture.confirm();
+    fixture.pass().await.unwrap();
+    assert_eq!(
+        fixture.intent().policy,
+        Policy::Open(Members::from([("new".into(), key.clone())]))
+    );
 }
 
 #[tokio::test]

@@ -181,22 +181,26 @@ MANIFEST
         printf 'fn main() { %s }\n' "$source" > src/main.rs
         cargo check
         if [ "$mode" = fabric ]; then
-            # Build the published example as an application, with no workspace
+            # Build the examples as applications, with no workspace
             # dev-dependencies, features, patches or private modules.
+            cat >> Cargo.toml <<MANIFEST
+k8s-device-plugin-dra-core = { path = $dra_core_path }
+MANIFEST
+            cp "$repo_root/dra-fabric/examples/switch.rs" src/main.rs
+            cargo run
             cat >> Cargo.toml <<MANIFEST
 async-trait = "0.1"
 kube = "5.2"
 parking_lot = "0.13"
 tokio = { version = "1", features = ["macros", "rt"] }
-k8s-device-plugin-dra-core = { path = $dra_core_path }
 MANIFEST
             cp "$repo_root/dra-fabric/examples/consumer.rs" src/main.rs
             cargo run
         fi
         if [ "$mode" = controller ] || [ "$mode" = fabric ]; then
             cargo tree --locked --edges normal,build --prefix none > controller.tree
-            if grep -E '^(tonic|k8s-device-plugin-(proto|dra)) v' controller.tree; then
-                echo "$mode pulled in the kubelet stack" >&2
+            if grep -E '^(async-nats|tonic|k8s-device-plugin-(proto|dra)) v' controller.tree; then
+                echo "$mode pulled in NATS or the kubelet stack" >&2
                 exit 1
             fi
         fi

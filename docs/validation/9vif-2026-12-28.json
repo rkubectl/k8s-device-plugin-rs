@@ -1,0 +1,77 @@
+{
+  "task": "k8s-device-plugin-rs-9vif",
+  "date": "2026-12-28",
+  "change": "reconcile-fabric-membership",
+  "scope": "Real NATS 2.15.4 TLS sessions on two isolated Kubernetes clusters with fixed Pods. Switch ports and completion events are simulated. No physical fabric connectivity or hardware isolation was tested.",
+  "runner": "A local wrapper reused dra/hack/validate-shared-fabric.py for preflight, new cluster ownership checks, private kubeconfig, worker image import, optional feature gate verification and cleanup. It ran the compiled dra/examples/nats_fabric/live.rs test live::kubernetes in place of the simulated exercise, with FABRIC_WORKLOADS unset.",
+  "environment": {
+    "helper": "1.8.0-k8s-versioned (7b8465d)",
+    "architecture": "arm64",
+    "rosetta": false,
+    "sharedImageStore": false
+  },
+  "build": {
+    "source": "Planner and controller from ff6ddfe. Subsequent NATS fixture changes are test-only.",
+    "dockerfile": "dra/examples/nats_fabric/Dockerfile",
+    "kubeletSubmodule": "98912ce841e56c346b0e9a086eee5ee6c2764832",
+    "schema": "1.37",
+    "profile": "release, locked",
+    "archiveSha256": "f44be15ffb9d07036ef631f9ae69e622c3df7574daebe4805ed9f57a15180da7",
+    "driverManifest": "sha256:23a1abeb23a7a5a6b4b7f567d0d0213cb8bd3ea7d3f9be22afb5f65c123d446d",
+    "driverConfig": "sha256:cb5ac23235749f52153040dd9ccf2d19dca8225bea77b4527c18c31a3674f983"
+  },
+  "runs": [
+    {
+      "profile": "dra-fab-31ec42e0b1",
+      "version": "v1.37.0",
+      "mode": "required",
+      "image": "sha256:cb5ac23235749f52153040dd9ccf2d19dca8225bea77b4527c18c31a3674f983",
+      "workers": [
+        "dra-fab-31ec42e0b1-worker-1",
+        "dra-fab-31ec42e0b1-worker-2"
+      ],
+      "policy": "Node DaemonSet rolled out, CDI identity checked at participant startup and ResourceSlice skips no node operations.",
+      "result": "verified required: cross-worker TLS, isolation, restart, denial, replacement, slot-0 handoff, stable peer sessions, broker recovery and withdrawal",
+      "seconds": 272.33
+    },
+    {
+      "profile": "dra-fab-ab9d52c2ab",
+      "version": "v1.37.0",
+      "mode": "controller-only",
+      "image": "sha256:cb5ac23235749f52153040dd9ccf2d19dca8225bea77b4527c18c31a3674f983",
+      "workers": [
+        "dra-fab-ab9d52c2ab-worker-1",
+        "dra-fab-ab9d52c2ab-worker-2"
+      ],
+      "policy": "DRAOptionalNodeOperations verified on the control plane and both worker kubelets. ResourceSlice skips all node operations. No node DaemonSet.",
+      "result": "verified controller-only: cross-worker TLS, isolation, restart, denial, replacement, slot-0 handoff, stable peer sessions, broker recovery and withdrawal",
+      "seconds": 257.71
+    }
+  ],
+  "assertions": [
+    "Two claims with the same name in different namespaces bound separate slots. Both pairs exchanged TLS messages across workers and a third claim waited without an allocation.",
+    "Controller restart preserved Ready times, epochs and session IDs. The departing Pod lost its connection and could not reconnect. Replacement preserved the surviving session and epoch.",
+    "The waiting claim acquired the released device with a fresh epoch. The peer retained its original sessions.",
+    "Broker loss blocked withdrawal and participants lost readiness. The replacement process restored both accounts at their existing epochs.",
+    "Withdrawal refused outstanding claims and preserved inventory. After drain and claim deletion it removed the driver slices."
+  ],
+  "localChecks": {
+    "workspace": "Locked workspace, all targets and features. Both strict Clippy passes and doctests passed for each schema.",
+    "schemas": {
+      "1.36": {
+        "passed": 395,
+        "skipped": 7,
+        "doctests": 21
+      },
+      "1.37": {
+        "passed": 399,
+        "skipped": 8,
+        "doctests": 21
+      }
+    },
+    "natsLoopback": 4,
+    "consumers": "Core, protocol and isolated DRA consumer checks passed. The standalone switch ran and passed its three tests with both application-selected schemas.",
+    "formatting": "Stable and workspace rustfmt passed. Strict rustdoc passed for dra-fabric on 1.37. All 14 OpenSpec changes passed strict validation."
+  },
+  "cleanup": "Both temporary profiles and their workers were deleted. Original cluster and machine inventories, image references, default context and bundled plugin checksums matched the preflight snapshot."
+}

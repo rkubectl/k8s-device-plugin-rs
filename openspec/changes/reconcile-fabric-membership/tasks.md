@@ -14,11 +14,11 @@
 
 ## 3. Simulated hardware and conformance
 
-- [ ] 3.1 Add a public-API-only simulated switch consumer with distinct requested and effective grants. Test two Pods sharing a worker with distinct endpoint identities and delayed hardware removal before replacement.
-- [ ] 3.2 Exercise both adapters with the same documented conformance cases. Check duplicate identities, last departure, interrupted multi-slot writes, restart with outstanding requests, stale acknowledgments and same-UID reacquisition with a fresh epoch.
-- [ ] 3.3 Publish copyable setup and verification instructions alongside the example. Run it outside the workspace with application-selected schemas and check that it needs no broker, kubelet or physical device.
+- [x] 3.1 Add a public-API-only simulated switch consumer with distinct requested and effective grants. Test two Pods sharing a worker with distinct endpoint identities and delayed hardware removal before replacement.
+- [x] 3.2 Exercise both adapters with the same documented conformance cases. Check duplicate identities, last departure, interrupted multi-slot writes, restart with outstanding requests, stale acknowledgments and same-UID reacquisition with a fresh epoch.
+- [x] 3.3 Publish copyable setup and verification instructions alongside the example. Run it outside the workspace with application-selected schemas and check that it needs no broker, kubelet or physical device.
 
 ## 4. Integration checks
 
-- [ ] 4.1 Run workspace all-target tests, doctests and both strict Clippy passes with the 1.36 and 1.37 schemas. Run the independent consumer checks, formatting and strict OpenSpec validation.
-- [ ] 4.2 Run the guarded disposable Kubernetes 1.37 NATS lifecycle in required and verified controller-only modes. Record binding, membership churn, restart, revocation and withdrawal results and distinguish simulated tests from hardware evidence.
+- [x] 4.1 Run workspace all-target tests, doctests and both strict Clippy passes with the 1.36 and 1.37 schemas. Run the independent consumer checks, formatting and strict OpenSpec validation.
+- [x] 4.2 Run the guarded disposable Kubernetes 1.37 NATS lifecycle in required and verified controller-only modes. Record binding, membership churn, restart, revocation and withdrawal results and distinguish simulated tests from hardware evidence.

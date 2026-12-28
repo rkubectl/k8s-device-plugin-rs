@@ -232,19 +232,35 @@ fn consumer(
     uid: &str,
     parent: &metav1::OwnerReference,
 ) -> corev1::Pod {
+    consumer_with_key(
+        workload,
+        name,
+        uid,
+        Some(parent.clone()),
+        KeyPair::new_user().public_key(),
+    )
+}
+
+pub(crate) fn consumer_with_key(
+    workload: Workload,
+    name: &str,
+    uid: &str,
+    parent: Option<metav1::OwnerReference>,
+    key: String,
+) -> corev1::Pod {
     let arrival = Arrival {
         version: 1,
         pod_uid: uid.into(),
         claim_uid: "claim".into(),
         epoch: "store:1".into(),
-        key: KeyPair::new_user().public_key(),
+        key,
     };
     corev1::Pod {
         metadata: metav1::ObjectMeta {
             namespace: Some(workload.namespace.into()),
             name: Some(name.into()),
             uid: Some(uid.into()),
-            owner_references: Some(vec![parent.clone()]),
+            owner_references: parent.map(|reference| vec![reference]),
             annotations: Some(BTreeMap::from([(
                 "batch.kubernetes.io/job-completion-index".into(),
                 "0".into(),

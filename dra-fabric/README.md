@@ -300,6 +300,58 @@ confirmation before adding replacements anywhere in the pool. An empty
 decision can mean the backend is still working. Always follow the separate
 drain and withdrawal protocol.
 
+### Try the simulated switch
+
+The [switch example](https://github.com/rkubectl/k8s-device-plugin-rs/blob/main/dra-fabric/examples/switch.rs)
+starts with two active allocations on one switch. Two Pods share a worker
+through separate ports. A replacement needs port 7 while another slot wants
+to admit a peer. Both wait until the switch disables the old path. The
+switch retains requests across simulated controller restarts. A real driver
+needs authenticated, durable device state and proof of effective removal.
+
+The planner is newer than the 0.11.1 release. From the repository root,
+build a separate application against this checkout with Rust 1.98 or newer.
+It needs no broker, cluster credentials, kubelet or physical device.
+
+```sh
+app=$(mktemp -d)
+mkdir "$app/src"
+cp dra-fabric/examples/switch.rs "$app/src/main.rs"
+cat > "$app/Cargo.toml" <<EOF
+[package]
+name = "switch-demo"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+k8s-device-plugin-dra-controller = { path = "$PWD/dra-controller" }
+k8s-device-plugin-dra-core = { path = "$PWD/dra-core" }
+k8s-device-plugin-dra-fabric = { path = "$PWD/dra-fabric" }
+k8s-openapi = { version = "0.29", features = ["v1_37"] }
+EOF
+cargo run --manifest-path "$app/Cargo.toml"
+cargo test --manifest-path "$app/Cargo.toml"
+```
+
+Expect a successful replacement in both `Required` and `SkipAll` modes.
+Select `v1_36` for required operations alone. Running the simulation with
+`SkipAll` does not verify optional node operations on a cluster.
+
+Use these cases when adapting the [NATS example](https://github.com/rkubectl/k8s-device-plugin-rs/tree/main/dra/examples/nats_fabric)
+or the switch to another backend.
+
+| Case | NATS | Simulated switch |
+| --- | --- | --- |
+| Duplicate identity | Remove the conflicting NKey until unique | Exclude both candidates for the same port |
+| Replacement | Close departed sessions and deny reconnects before reuse | Wait for effective port removal |
+| Last departure | Keep the empty account Ready | Keep the owner and epoch with no ports |
+| Interrupted batch | Reread persisted intents after a lost reply | Resume only the other slot after restart |
+| Stale acknowledgment | Match the broker process and exact request | Reject an earlier revision or allocation epoch even for the same UID |
+
+Run the protocol and switch tests together from the checkout with
+`K8S_OPENAPI_ENABLED_VERSION=1.37 cargo test --locked -p k8s-device-plugin-dra -p k8s-device-plugin-dra-fabric --example nats_fabric --example switch`.
+The NATS guide covers the separate opt-in broker and Kubernetes checks.
+
 ## Backend contract
 
 * Run one active writer with a stable dedicated ID. Enforce the namespace
