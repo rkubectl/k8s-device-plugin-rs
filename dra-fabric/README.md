@@ -309,8 +309,8 @@ to admit a peer. Both wait until the switch disables the old path. The
 switch retains requests across simulated controller restarts. A real driver
 needs authenticated, durable device state and proof of effective removal.
 
-The planner is newer than the 0.11.1 release. From the repository root,
-build a separate application against this checkout with Rust 1.98 or newer.
+The planner is available starting with 0.11.2. From the repository root,
+copy the example into a separate application with Rust 1.98 or newer.
 It needs no broker, cluster credentials, kubelet or physical device.
 
 ```sh
@@ -324,9 +324,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-k8s-device-plugin-dra-controller = { path = "$PWD/dra-controller" }
-k8s-device-plugin-dra-core = { path = "$PWD/dra-core" }
-k8s-device-plugin-dra-fabric = { path = "$PWD/dra-fabric" }
+k8s-device-plugin-dra-controller = "0.11.2"
+k8s-device-plugin-dra-core = "0.11.2"
+k8s-device-plugin-dra-fabric = "0.11.2"
 k8s-openapi = { version = "0.29", features = ["v1_37"] }
 EOF
 cargo run --manifest-path "$app/Cargo.toml"
