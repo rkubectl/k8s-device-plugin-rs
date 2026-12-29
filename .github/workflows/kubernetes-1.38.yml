@@ -13,10 +13,13 @@ on:
       - 'Cargo.lock'
       - 'dra/hack/check-kubernetes-1.38.sh'
       - 'dra/examples/shared_fabric/**'
+      - 'dra/src/**'
+      - 'dra/Cargo.toml'
       - 'dra-controller/**'
       - 'dra-core/**'
       - 'dra-fabric/**'
       - 'proto/**'
+      - 'test/src/dra_plugin.rs'
 
 permissions:
   contents: read
@@ -37,7 +40,7 @@ jobs:
       - run: cargo test --locked -p k8s-device-plugin-proto --all-features
 
   fabric:
-    name: Shared fabric against kube-apiserver v1.38.0
+    name: Fabric controller and node RPCs against kube-apiserver v1.38.0
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

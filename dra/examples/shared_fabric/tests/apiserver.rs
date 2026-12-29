@@ -4,7 +4,12 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::process::Child;
 use std::process::Command;
 
+use tokio::net;
 use tokio::time;
+use tokio_stream::wrappers::UnixListenerStream;
+use tonic::transport;
+
+use k8s_device_plugin_test::dra_plugin::MockDraPluginClient;
 
 use super::*;
 
@@ -19,14 +24,18 @@ impl Drop for Server {
     }
 }
 
+// Keep Unix socket paths short and credentials and worker data private.
+fn private_dir() -> io::Result<Utf8TempDir> {
+    camino_tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+}
+
 #[tokio::test]
 #[ignore = "requires pinned envtest binaries and the 1.37 schema, run dra/hack/check-kubernetes-1.38.sh"]
 async fn kubernetes_1_38() -> Result<()> {
     let assets = fs::canonicalize(env::var("KUBEBUILDER_ASSETS")?)?;
-    // Keep the etcd socket path short and credentials private.
-    let dir = camino_tempfile::Builder::new()
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in("/tmp")?;
+    let dir = private_dir()?;
     let path = dir.path();
     let mut random = [0; 16];
     getrandom::fill(&mut random).unwrap();
@@ -174,10 +183,15 @@ async fn lifecycle(client: &kube::Client, mode: NodeOperations) -> Result<()> {
         .replace_status("shared", &default(), &created)
         .await?;
     assert!(fabric.allocated(&allocated));
+    let uid = allocated.uid().unwrap();
+    let first = Worker::new(client)?;
 
     reconcile(client, &fabric).await?;
     let stale = Backend::read(client, SINGLE, &fabric).await?;
     assert!(matches!(stale.state(), State::Pending { .. }));
+    first
+        .reject_prepare(&uid, "device unavailable: no ready fabric")
+        .await?;
     allocated
         .annotations_mut()
         .insert("fixture".into(), "changed".into());
@@ -196,6 +210,33 @@ async fn lifecycle(client: &kube::Client, mode: NodeOperations) -> Result<()> {
     let mut ready = claims.get("shared").await?;
     assert_ne!(stale.epoch(), active.epoch());
     assert!(fabric.ready(&ready, &active)?);
+
+    let second = match mode {
+        NodeOperations::Required => {
+            let second = Worker::new(client)?;
+            let prepared = first.prepare(&uid).await?;
+            assert!(prepared.error.is_empty(), "{}", prepared.error);
+            assert!(prepared.devices.iter().any(|device| {
+                device.cdi_device_ids == [format!("{DRIVER}/metadata={uid}_fabric")]
+            }));
+            let metadata = assert_attached(first.root.path(), &uid);
+            assert_eq!(metadata["requests"][0]["devices"][0]["name"], SLOT);
+            assert_eq!(first.prepare(&uid).await?, prepared);
+            assert_eq!(assert_attached(first.root.path(), &uid), metadata);
+            assert_eq!(second.prepare(&uid).await?, prepared);
+            first.unprepare(&uid).await?;
+            assert_eq!(assert_attached(second.root.path(), &uid), metadata);
+            Some(second)
+        }
+        // Even a misdirected RPC for a ready controller-only claim must fail.
+        NodeOperations::SkipAll => {
+            first
+                .reject_prepare(&uid, "device unavailable: no ready fabric")
+                .await?;
+            None
+        }
+        _ => panic!("untested node policy {mode:?}"),
+    };
 
     // A steady-state pass and a refused withdrawal must leave all three
     // resources untouched.
@@ -227,13 +268,91 @@ async fn lifecycle(client: &kube::Client, mode: NodeOperations) -> Result<()> {
     ready.status.as_mut().unwrap().allocation = None;
     let released = claims.replace_status("shared", &default(), &ready).await?;
     assert!(released.device_statuses().is_none_or(<[_]>::is_empty));
+    first
+        .reject_prepare(&uid, "claim is not allocated:")
+        .await?;
     reconcile(client, &fabric).await?;
     assert_eq!(
         Backend::read(client, SINGLE, &fabric).await?.state(),
         &State::Idle
     );
     claims.delete("shared", &default()).await?;
+    if let Some(second) = second {
+        // Cleanup after claim deletion must be local and safe to retry.
+        assert_attached(second.root.path(), &uid);
+        second.unprepare(&uid).await?;
+        second.unprepare(&uid).await?;
+    }
     withdraw(client.clone(), Deployment::Single).await?;
     assert!(slices.list(&default()).await?.items.is_empty());
     Ok(())
+}
+
+struct Worker<'a> {
+    client: &'a kube::Client,
+    root: Utf8TempDir,
+}
+
+impl<'a> Worker<'a> {
+    fn new(client: &'a kube::Client) -> io::Result<Self> {
+        Ok(Self {
+            client,
+            root: private_dir()?,
+        })
+    }
+
+    // Rebuild the plugin for each RPC. Only this worker's files survive.
+    async fn rpc<T>(&self, call: impl AsyncFnOnce(MockDraPluginClient) -> Result<T>) -> Result<T> {
+        let plugin = worker_service(self.client.clone(), self.root.path(), Deployment::Single);
+        let dir = Utf8TempDir::new_in(self.root.path())?;
+        let socket = dir.path().join("plugin.sock");
+        let incoming = UnixListenerStream::new(net::UnixListener::bind(&socket)?);
+        let server =
+            transport::Server::builder().add_service(dra::v1::DraPluginServer::new(plugin));
+        tokio::select! {
+            result = server.serve_with_incoming(incoming) => panic!("plugin exited: {result:?}"),
+            result = async { call(MockDraPluginClient::connect(socket).await?).await } => result,
+        }
+    }
+
+    async fn prepare(&self, uid: &str) -> Result<dra::v1::NodePrepareResourceResponse> {
+        self.rpc(async |mut plugin| {
+            let mut reply = plugin.prepare_resources(vec![reference(uid)]).await?;
+            Ok(reply.claims.remove(uid).unwrap())
+        })
+        .await
+    }
+
+    async fn reject_prepare(&self, uid: &str, reason: &str) -> Result<()> {
+        let reply = self.prepare(uid).await?;
+        assert!(
+            reply.error.starts_with(reason),
+            "expected {reason}, got {reply:?}"
+        );
+        assert!(reply.devices.is_empty());
+        self.assert_detached(uid);
+        Ok(())
+    }
+
+    async fn unprepare(&self, uid: &str) -> Result<()> {
+        self.rpc(async |mut plugin| {
+            let reply = plugin.unprepare_resources(vec![reference(uid)]).await?;
+            let error = &reply.claims[uid].error;
+            assert!(error.is_empty(), "{error}");
+            Ok(())
+        })
+        .await?;
+        self.assert_detached(uid);
+        Ok(())
+    }
+
+    fn assert_detached(&self, uid: &str) {
+        let root = self.root.path();
+        assert!(!root.join(format!("dra-device-metadata/{uid}")).exists());
+        assert!(
+            !root
+                .join(format!("cdi/{DRIVER}_metadata_{uid}_fabric.json"))
+                .exists()
+        );
+    }
 }

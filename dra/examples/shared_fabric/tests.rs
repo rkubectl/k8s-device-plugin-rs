@@ -430,13 +430,18 @@ fn worker_for(
     deployment: Deployment,
 ) -> (DraPluginService, kube_mock::MockKubeHandle) {
     let (client, handle) = mock_kube_client();
+    (worker_service(client, root, deployment), handle)
+}
+
+fn worker_service(
+    client: kube::Client,
+    root: &Utf8Path,
+    deployment: Deployment,
+) -> DraPluginService {
     let options = DeviceMetadataOptions::v1beta1()
         .with_plugin_directories(root, root)
         .with_cdi_directory(root.join("cdi"));
-    (
-        node::service(client, DRIVER.parse().unwrap(), options, deployment).unwrap(),
-        handle,
-    )
+    node::service(client, DRIVER.parse().unwrap(), options, deployment).unwrap()
 }
 
 fn reference(uid: &str) -> dra::v1::Claim {

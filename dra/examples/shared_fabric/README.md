@@ -30,7 +30,7 @@ For real cross-worker messaging in either node mode, use the separate
 ## Kubernetes 1.38 API check
 
 The [weekly compatibility workflow](../../../.github/workflows/kubernetes-1.38.yml)
-runs the controller with the 1.37 Rust schema against a private Kubernetes
+runs the controller and node plugin with the 1.37 Rust schema against a private Kubernetes
 v1.38.0 API server and etcd. To reproduce it on Linux x86-64 or macOS arm64,
 initialize the kubelet submodule and run from the repository root with
 Rust, authenticated GitHub CLI, `shasum`, `tar` and OpenSSL installed.
@@ -46,9 +46,17 @@ For both required node operations and controller-only mode it checks slice
 publication and readback, recovery after a claim revision change, readiness,
 deallocation and guarded withdrawal.
 
-The fixture writes the allocation in place of a scheduler. It uses privileged
-test credentials and has no kubelets or workers. Scheduling, deployment RBAC,
-node operations and hardware access still require separate validation.
+The mock kubelet client calls the example plugin over private Unix sockets.
+Two temporary worker directories hold separate metadata and CDI files. The
+test rebuilds the plugin between calls to exercise prepare retries, detaches
+one worker while the other stays attached, then retries cleanup after claim
+deletion. It also checks that the plugin refuses early, deallocated and
+controller-only prepare requests.
+
+The fixture writes the allocation in place of a scheduler and uses privileged
+test credentials. It runs without worker VMs. Scheduling, deployment RBAC,
+real kubelet registration, workload mounts and hardware access still need
+separate validation.
 
 ## How it works
 
