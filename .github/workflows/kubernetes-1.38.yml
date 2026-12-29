@@ -1,4 +1,4 @@
-name: Kubernetes 1.38 protocol compatibility
+name: Kubernetes 1.38 compatibility
 
 on:
   schedule:
@@ -9,6 +9,13 @@ on:
     paths:
       - '.github/workflows/kubernetes-1.38.yml'
       - '.gitmodules'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'dra/hack/check-kubernetes-1.38.sh'
+      - 'dra/examples/shared_fabric/**'
+      - 'dra-controller/**'
+      - 'dra-core/**'
+      - 'dra-fabric/**'
       - 'proto/**'
 
 permissions:
@@ -28,3 +35,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: sh proto/hack/check-kubelet-1.38.sh
       - run: cargo test --locked -p k8s-device-plugin-proto --all-features
+
+  fabric:
+    name: Shared fabric against kube-apiserver v1.38.0
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sh dra/hack/check-kubernetes-1.38.sh
+        env:
+          GH_TOKEN: ${{ github.token }}

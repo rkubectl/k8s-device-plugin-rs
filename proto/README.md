@@ -30,7 +30,7 @@ Most driver authors should depend on `k8s-device-plugin-lib` or
 
 The [separate compatibility workflow](https://github.com/rkubectl/k8s-device-plugin-rs/actions/workflows/kubernetes-1.38.yml)
 runs Mondays at 06:17 UTC, on relevant pushes to main and on manual dispatch.
-To reproduce it from the repository root with the submodule initialized,
+To reproduce the protocol job from the repository root with the submodule initialized,
 run
 
 ```sh
@@ -44,7 +44,8 @@ the `v0.38.x` series. It fetches the upstream source into a temporary bare
 repository and leaves the pin untouched. Review any difference, including
 comments, before deciding whether a wire change affects a driver.
 
-The tests build the pinned bindings. This check covers RPC definitions
-only. The required 1.36 and 1.37 schema matrix continues separately.
+The protocol job builds the pinned bindings and checks RPC definitions.
+A second job exercises the [shared fabric against a 1.38 API server](https://github.com/rkubectl/k8s-device-plugin-rs/blob/main/dra/examples/shared_fabric/README.md#kubernetes-138-api-check)
+using the 1.37 bindings. The required 1.36 and 1.37 schema matrix continues separately.
 See the [1.38 readiness assessment](https://github.com/rkubectl/k8s-device-plugin-rs/blob/main/docs/validation/4ipd-2026-12-28.md#kubernetes-138-readiness)
 for the live cluster and Rust binding prerequisites.

@@ -27,6 +27,29 @@ reconciliation with a real broker and a mock Kubernetes API.
 For real cross-worker messaging in either node mode, use the separate
 [Kubernetes NATS example](../nats_fabric/README.md) in a fresh cluster.
 
+## Kubernetes 1.38 API check
+
+The [weekly compatibility workflow](../../../.github/workflows/kubernetes-1.38.yml)
+runs the controller with the 1.37 Rust schema against a private Kubernetes
+v1.38.0 API server and etcd. To reproduce it on Linux x86-64 or macOS arm64,
+initialize the kubelet submodule and run from the repository root with
+Rust, authenticated GitHub CLI, `shasum`, `tar` and OpenSSL installed.
+
+```sh
+sh dra/hack/check-kubernetes-1.38.sh
+```
+
+The script verifies the pinned [envtest archive](https://github.com/kubernetes-sigs/controller-tools/releases/tag/envtest-v1.38.0)
+before extraction. The [test](tests/apiserver.rs) connects only to the
+loopback server using temporary credentials. It leaves kubeconfig untouched.
+For both required node operations and controller-only mode it checks slice
+publication and readback, recovery after a claim revision change, readiness,
+deallocation and guarded withdrawal.
+
+The fixture writes the allocation in place of a scheduler. It uses privileged
+test credentials and has no kubelets or workers. Scheduling, deployment RBAC,
+node operations and hardware access still require separate validation.
+
 ## How it works
 
 1. The [controller](main.rs) publishes one copy of `island-a/slot-0` with

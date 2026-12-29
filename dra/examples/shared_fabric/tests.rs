@@ -20,6 +20,8 @@ use k8s_device_plugin_test::kube_mock::respond;
 
 use super::*;
 
+#[cfg(unix)]
+mod apiserver;
 mod disposable;
 mod live;
 mod pool;
