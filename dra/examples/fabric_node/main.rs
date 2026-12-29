@@ -19,6 +19,7 @@ use device::Local;
 use device::Simulation;
 
 mod device;
+mod store;
 #[cfg(test)]
 mod tests;
 
@@ -44,7 +45,7 @@ impl Worker {
         let binding = self
             .pool
             .validate_attachment(&self.client, resolved, |slot| async move {
-                self.local.active(slot.device())
+                self.local.read_active(slot.device().clone()).await
             })
             .await?;
         self.local
@@ -115,27 +116,28 @@ fn revoke_once(sim: &Simulation, old: &FabricAttachment) -> io::Result<Option<Gr
 }
 
 fn transfer(sim: &Simulation, old: &FabricAttachment, next: &FabricAttachment) -> io::Result<()> {
-    assert!(sim.forwards(old));
+    assert!(sim.forwards(old)?);
     assert!(revoke_once(sim, old)?.is_none());
     let pending = sim.read(old)?;
-    assert!(sim.forwards(old));
+    assert!(sim.forwards(old)?);
     assert!(revoke_once(sim, old)?.is_none());
-    assert!(!sim.forwards(next));
+    assert!(!sim.forwards(next)?);
 
     sim.disable(&pending)?;
     let confirmed =
         revoke_once(sim, old)?.ok_or_else(|| io::Error::other("revocation still pending"))?;
-    assert!(!sim.forwards(old));
-    assert!(!sim.forwards(next));
+    assert!(!sim.forwards(old)?);
+    assert!(!sim.forwards(next)?);
     sim.activate(Some(&confirmed), next.clone())?;
-    assert!(!sim.forwards(old));
-    assert!(sim.forwards(next));
+    assert!(!sim.forwards(old)?);
+    assert!(sim.forwards(next)?);
     Ok(())
 }
 
 k8s_openapi::k8s_if_ge_1_37! {
     fn controller_only() -> io::Result<()> {
-        let sim = Simulation::new([]);
+        let dir = camino_tempfile::Utf8TempDir::new()?;
+        let sim = Simulation::create(&dir.path().join("device"), [])?;
         let old = allocation("bus", "slot-0")?;
         sim.activate(None, old.clone())?;
         let mut next = old.clone();
@@ -146,29 +148,35 @@ k8s_openapi::k8s_if_ge_1_37! {
     }
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> io::Result<()> {
+fn main() -> io::Result<()> {
     // The tests also drive worker() through validation and metadata publication.
-    let simulation = Simulation::new(["left"]);
+    let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+    let dir = camino_tempfile::Utf8TempDir::new()?;
+    let root = dir.path().join("device");
+    let simulation = Simulation::create(&root, ["left"])?;
     let local = simulation.node("left");
     let binding = allocation("bus", "slot-0")?;
     let claim = claim_ref(&binding.owner);
     simulation.activate(None, binding.clone())?;
-    local.attach(&claim, &binding).await?;
-    local.detach(&claim).await?;
-    local.attach(&claim, &binding).await?;
-    assert!(local.detach(&claim).await.is_err());
+    runtime.block_on(local.attach(&claim, &binding))?;
+    drop(local);
+    drop(simulation);
+    let simulation = Simulation::open(&root)?;
+    let local = simulation.node("left");
+    runtime.block_on(local.detach(&claim))?;
+    runtime.block_on(local.attach(&claim, &binding))?;
+    assert!(runtime.block_on(local.detach(&claim)).is_err());
     let current = local
         .observe(&claim)?
         .ok_or_else(|| io::Error::other("missing endpoint"))?;
-    assert!(simulation.connected(&current));
+    assert!(simulation.connected(&current)?);
     let mut next = allocation("replacement", "slot-0")?;
     next.epoch = "store:2".into();
     transfer(&simulation, &binding, &next)?;
-    assert!(!simulation.connected(&current));
-    assert!(local.detach(&claim).await.is_err());
+    assert!(!simulation.connected(&current)?);
+    assert!(runtime.block_on(local.detach(&claim)).is_err());
     simulation.drain(&current)?;
-    simulation.node("left").detach(&claim).await?;
+    runtime.block_on(simulation.node("left").detach(&claim))?;
     println!("Reused endpoint survived ambiguous cleanup and retired after drain");
     k8s_openapi::k8s_if_ge_1_37! {
         controller_only()?;

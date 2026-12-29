@@ -11,8 +11,9 @@ K8S_OPENAPI_ENABLED_VERSION=1.37 cargo test --locked -p k8s-device-plugin-dra --
 
 ## Try it in your own application
 
-Create a Rust 2024 binary outside the workspace with Rust 1.98 or newer.
-Copy [main.rs](main.rs) and [device.rs](device.rs) into `src/`. Omit the
+Create a Rust 2024 binary on Unix with Rust 1.98 or newer. Copy
+[main.rs](main.rs), [device.rs](device.rs) and [store.rs](store.rs)
+into `src/` outside the workspace. Omit the
 two lines declaring `#[cfg(test)] mod tests;` if you want to run your own
 tests without the repository's [service fixtures](tests/service.rs).
 Add these dependencies to `Cargo.toml` and run `cargo run`. The application
@@ -21,12 +22,16 @@ selects one schema. You can substitute `v1_36` for `v1_37` here.
 ```toml
 [dependencies]
 async-trait = "0.1"
+camino = "1.2"
+camino-tempfile = "1.4"
 k8s-device-plugin-dra-core = "0.11.2"
 k8s-device-plugin-dra-fabric = "0.11.2"
 k8s-openapi = { version = "0.29", features = ["v1_37"] }
 kube = "5.2"
-parking_lot = "0.13"
-tokio = { version = "1", features = ["macros", "rt"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt"] }
 ```
 
 The binary simulates reattachment, transfer and safe cleanup. On 1.37 it
@@ -82,14 +87,35 @@ The generation and phase fence commands, including delayed callbacks.
 | Drained or detaching | Finish cleanup before a new prepare can succeed. |
 | Unavailable history, invalid revision or conflicting binding | Return a claim error and preserve evidence. |
 
-The simulator holds the authoritative endpoint and its history in memory
-outside the worker. Rebuilding the worker preserves them. Exiting the
-process loses them. A real device must persist and authenticate this state,
-make effects conditional, and prevent old access from crossing an ownership
-change. If it cannot retain intent, use a durable driver journal and a way
-to query or fence outstanding effects. Never treat lost history as a new
-device. The runtime's metadata journal can be absent after a successful
-attach because the driver hook runs first.
+## Recovering after process exit
+
+The example creates a disposable device directory, attaches an endpoint,
+drops both handles and reopens the same directory. The [recovery tests](tests/recovery.rs)
+run the worker in a child process and exit without unwinding after each
+of three writes, for both attach and detach.
+
+| Last durable write | What a fresh worker checks |
+| --- | --- |
+| Intent | Compare the current binding and generation before issuing the command. |
+| Device effect | Read the programmed generation or its absence. Confirm the matching operation without repeating the effect. |
+| Confirmation | Revalidate the endpoint or confirm absence. Retain the last generation even after detach. |
+
+Use `Simulation::create` once in a trusted local parent directory. Use
+`Simulation::open` on restart. Every update locks the directory, reads
+the latest snapshot and checks its preconditions. It syncs a temporary
+file, atomically replaces the snapshot and syncs the directory. The worker
+runs file operations on blocking threads. The versioned snapshot contains
+grants, retired epochs, endpoint records and the simulated device's
+programmed generations. Keep the directory stable while handles exist.
+
+The 4 MiB payload limit bounds this example. A missing, inconsistent or
+damaged snapshot blocks operations. Preserve the files and investigate
+the device before attempting repairs. Never initialize over lost history.
+The SHA-256 checksum detects accidental damage. A real backend needs
+authenticated device observations, rollback protection and a way to fence
+outstanding effects. If the device cannot retain intent, use a durable
+driver journal. The runtime metadata journal can still be absent after
+a successful attach because the driver hook runs first.
 
 ## When cleanup must wait
 
@@ -114,5 +140,5 @@ operations by UID through publication and cleanup within that process.
 Device commands can outlive an RPC, so they still need their own checks.
 The tests drop futures on either side of the effect, rebuild workers,
 deliver stale commands and obstruct CDI publication in a temporary
-directory. They exercise the protocol without proving physical isolation
-or crash durability.
+directory. The process-exit checks cover local filesystem recovery.
+Power loss, physical isolation and hardware behavior need separate qualification.

@@ -47,6 +47,7 @@ http.workspace = true
 http-body-util.workspace = true
 hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
 nkeys.workspace = true
+sha2.workspace = true
 prost.workspace = true
 k8s-device-plugin-test = { workspace = true, features = ["capture", "dra"] }
 camino-tempfile.workspace = true

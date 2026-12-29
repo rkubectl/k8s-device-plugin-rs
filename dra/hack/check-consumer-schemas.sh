@@ -196,7 +196,15 @@ tokio = { version = "1", features = ["macros", "rt"] }
 MANIFEST
             cp "$repo_root/dra-fabric/examples/consumer.rs" src/main.rs
             cargo run
-            cp "$repo_root/dra/examples/fabric_node/main.rs" "$repo_root/dra/examples/fabric_node/device.rs" src/
+            cat >> Cargo.toml <<MANIFEST
+camino = "1.2"
+camino-tempfile = "1.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+MANIFEST
+            node="$repo_root/dra/examples/fabric_node"
+            cp "$node/main.rs" "$node/device.rs" "$node/store.rs" src/
             cargo run
         fi
         if [ "$mode" = controller ] || [ "$mode" = fabric ]; then

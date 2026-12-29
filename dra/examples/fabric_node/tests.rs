@@ -18,6 +18,7 @@ use super::*;
 use device::Phase;
 use device::Record;
 
+mod recovery;
 mod service;
 
 fn default<T: Default>() -> T {
@@ -67,13 +68,13 @@ fn transfer_requires_exact_device_confirmation_across_controller_restarts() {
     let request = sim.read(&old).unwrap();
     assert!(sim.activate(Some(&request), next.clone()).is_err());
     assert!(sim.revoke(&open).is_err());
-    assert!(sim.forwards(&old));
-    assert!(!sim.forwards(&next));
-    assert!(sim.forwards(&peer));
+    assert!(sim.forwards(&old).unwrap());
+    assert!(!sim.forwards(&next).unwrap());
+    assert!(sim.forwards(&peer).unwrap());
 
     sim.disable(&request).unwrap();
-    assert!(!sim.forwards(&old));
-    assert!(!sim.forwards(&next));
+    assert!(!sim.forwards(&old).unwrap());
+    assert!(!sim.forwards(&next).unwrap());
     let confirmed = revoke_once(&sim, &old).unwrap().unwrap();
     assert!(sim.activate(Some(&request), next.clone()).is_err());
     assert!(sim.activate(Some(&confirmed), old.clone()).is_err());
@@ -85,9 +86,9 @@ fn transfer_requires_exact_device_confirmation_across_controller_restarts() {
     assert!(sim.revoke(&open).is_err());
     assert!(sim.disable(&request).is_err());
     assert!(sim.activate(Some(&confirmed), next.clone()).is_err());
-    assert!(sim.forwards(&next));
-    assert!(sim.forwards(&peer));
-    assert!(!sim.forwards(&old));
+    assert!(sim.forwards(&next).unwrap());
+    assert!(sim.forwards(&peer).unwrap());
+    assert!(!sim.forwards(&old).unwrap());
 
     sim.revoke(&sim.read(&next).unwrap()).unwrap();
     sim.disable(&sim.read(&next).unwrap()).unwrap();
@@ -97,8 +98,8 @@ fn transfer_requires_exact_device_confirmation_across_controller_restarts() {
     assert!(sim.activate(Some(&latest), old).is_err());
     assert!(sim.activate(Some(&confirmed), third.clone()).is_err());
     sim.activate(Some(&latest), third.clone()).unwrap();
-    assert!(sim.forwards(&third));
-    assert!(sim.forwards(&peer));
+    assert!(sim.forwards(&third).unwrap());
+    assert!(sim.forwards(&peer).unwrap());
 }
 
 fn resolved(binding: &FabricAttachment) -> ResolvedClaim {
@@ -260,7 +261,7 @@ async fn conditional_commands_cannot_cross_retirement_or_reuse() {
     assert!(sim.drain(&pending).is_err());
     assert!(local.detach(&claim).await.is_err());
     assert_eq!(local.observe(&claim).unwrap().unwrap(), current);
-    assert!(sim.connected(&current));
+    assert!(sim.connected(&current).unwrap());
     sim.drain(&current).unwrap();
     local.detach(&claim).await.unwrap();
     prepare(sim.node("left"), &bus()).await.unwrap();
@@ -268,8 +269,8 @@ async fn conditional_commands_cannot_cross_retirement_or_reuse() {
     assert!(local.detach(&claim).await.is_err());
     let replacement = local.observe(&claim).unwrap().unwrap();
     assert_ne!(replacement, current);
-    assert!(!sim.connected(&current));
-    assert!(sim.connected(&replacement));
+    assert!(!sim.connected(&current).unwrap());
+    assert!(sim.connected(&replacement).unwrap());
     assert_eq!(local.effects(), 2);
 }
 
@@ -341,12 +342,12 @@ async fn revocation_stops_inflight_attach_before_the_device_disables_traffic() {
     let late = interrupt(&sim, Phase::Attaching).await;
     let local = sim.node("left");
     assert!(revoke_once(&sim, &bus()).unwrap().is_none());
-    assert!(sim.connected(&peer));
+    assert!(sim.connected(&peer).unwrap());
     assert!(local.commit(&late).is_err());
     assert!(prepare(sim.node("left"), &bus()).await.is_err());
     assert_eq!(local.effects(), 0);
     sim.disable(&sim.read(&bus()).unwrap()).unwrap();
-    assert!(!sim.connected(&peer));
+    assert!(!sim.connected(&peer).unwrap());
     assert!(local.commit(&late).is_err());
     assert_eq!(local.observe(&claim).unwrap().unwrap(), late);
 }
@@ -372,7 +373,7 @@ async fn ownership_checked_at_commit_and_again_before_reply() {
         transfer(&sim, &bus(), &replacement).unwrap();
         assert!(prepare.await[&claim.claim].is_err());
         assert_eq!(local.observe(&claim.claim).unwrap().unwrap(), target);
-        assert_eq!(local.effects(), usize::from(phase == Phase::Attached));
+        assert_eq!(local.effects(), u64::from(phase == Phase::Attached));
     }
 }
 
@@ -383,7 +384,7 @@ async fn cancelled_and_concurrent_prepares_converge_after_revalidation() {
         sim.activate(None, bus()).unwrap();
         let local = sim.node("left");
         interrupt(&sim, phase).await;
-        assert_eq!(local.effects(), usize::from(phase == Phase::Attached));
+        assert_eq!(local.effects(), u64::from(phase == Phase::Attached));
         let binding = bus();
         let (a, b) = tokio::join!(
             prepare(sim.node("left"), &binding),

@@ -95,6 +95,26 @@ fn artifacts(root: &Utf8Path, binding: &FabricAttachment) -> [Vec<u8>; 2] {
 }
 
 #[tokio::test]
+async fn recover_before_publication_and_preserve_files_on_device_history_loss() {
+    let dir = Utf8TempDir::new().unwrap();
+    let root = dir.path();
+    let state = root.join("state");
+    let sim = Simulation::create(&state, ["left"]).unwrap();
+    sim.activate(None, bus()).unwrap();
+    recovery::crash(root, 2, "attach");
+    assert!(paths(root, "bus-uid").iter().all(|path| !path.exists()));
+    let worker = Simulation::open(&state).unwrap().node("left");
+    let reply = publish(root, worker, &[bus()]).await;
+    assert!(reply.claims["bus-uid"].error.is_empty());
+    let files = artifacts(root, &bus());
+    assert_eq!(sim.node("left").effects(), 1);
+
+    fs::remove_file(state.join("device")).unwrap();
+    assert!(!cleanup(root, sim.node("left")).await.is_empty());
+    assert_eq!(artifacts(root, &bus()), files);
+}
+
+#[tokio::test]
 async fn failed_cdi_publication_replays_without_reprogramming_either_claim() {
     let dir = Utf8TempDir::new().unwrap();
     let root = dir.path();
@@ -161,24 +181,24 @@ async fn offline_worker_loses_access_before_replacement_and_cleans_up_later() {
     let files = artifacts(root, &old);
     let claim = claim_ref(&old.owner);
     let endpoint = sim.node("left").observe(&claim).unwrap().unwrap();
-    assert!(sim.connected(&endpoint));
+    assert!(sim.connected(&endpoint).unwrap());
 
     // The left service has exited. Revocation needs no callback from it.
     assert!(revoke_once(&sim, &old).unwrap().is_none());
     let pending = sim.read(&old).unwrap();
     assert!(prepare(sim.node("right"), &old).await.is_err());
-    assert!(sim.connected(&endpoint));
+    assert!(sim.connected(&endpoint).unwrap());
     assert!(sim.activate(Some(&pending), replacement.clone()).is_err());
     sim.disable(&pending).unwrap();
-    assert!(!sim.connected(&endpoint));
+    assert!(!sim.connected(&endpoint).unwrap());
     let confirmation = revoke_once(&sim, &old).unwrap().unwrap();
     sim.activate(Some(&confirmation), replacement.clone())
         .unwrap();
     prepare(sim.node("right"), &replacement).await.unwrap();
     let next_claim = claim_ref(&replacement.owner);
     let right = sim.node("right").observe(&next_claim).unwrap().unwrap();
-    assert!(sim.connected(&right));
-    assert!(!sim.connected(&endpoint));
+    assert!(sim.connected(&right).unwrap());
+    assert!(!sim.connected(&endpoint).unwrap());
     assert_eq!(artifacts(root, &old), files);
 
     // The returning worker can prepare another UID before late local cleanup.
@@ -188,13 +208,13 @@ async fn offline_worker_loses_access_before_replacement_and_cleans_up_later() {
     assert!(second.claims["replacement-uid"].error.is_empty());
     let current = left.observe(&next_claim).unwrap().unwrap();
     let new_files = artifacts(root, &replacement);
-    assert!(sim.connected(&current));
-    assert!(!sim.connected(&endpoint));
+    assert!(sim.connected(&current).unwrap());
+    assert!(!sim.connected(&endpoint).unwrap());
     assert!(cleanup(root, sim.node("left")).await.is_empty());
     assert!(paths(root, &claim.uid).iter().all(|path| !path.exists()));
     assert_eq!(artifacts(root, &replacement), new_files);
-    assert!(sim.connected(&current));
-    assert!(sim.connected(&right));
+    assert!(sim.connected(&current).unwrap());
+    assert!(sim.connected(&right).unwrap());
 }
 
 #[tokio::test]
@@ -209,12 +229,12 @@ async fn replacement_files_and_peer_survive_ambiguous_cleanup_and_late_completio
     let first = publish(root, sim.node("left"), &[bus()]).await;
     assert!(first.claims["bus-uid"].error.is_empty());
     let old = left.observe(&claim).unwrap().unwrap();
-    assert!(sim.connected(&old));
+    assert!(sim.connected(&old).unwrap());
 
     let mut new = bus();
     new.epoch = "store:2".into();
     transfer(&sim, &bus(), &new).unwrap();
-    assert!(!sim.connected(&old));
+    assert!(!sim.connected(&old).unwrap());
     assert!(prepare(sim.node("left"), &new).await.is_err());
     let late = pause_at(pin!(left.detach(&claim)), &left, &claim, Phase::Detaching).await;
     assert!(cleanup(root, sim.node("left")).await.is_empty());
@@ -232,20 +252,20 @@ async fn replacement_files_and_peer_survive_ambiguous_cleanup_and_late_completio
             .contains("confirm drain")
     );
     assert_eq!(left.observe(&claim).unwrap().unwrap(), current);
-    assert!(sim.connected(&current));
-    assert!(sim.connected(&peer));
-    assert!(!sim.connected(&old));
+    assert!(sim.connected(&current).unwrap());
+    assert!(sim.connected(&peer).unwrap());
+    assert!(!sim.connected(&old).unwrap());
     assert_eq!(artifacts(root, &new), files);
     assert_eq!(right.observe(&claim).unwrap().unwrap(), peer);
 
     sim.drain(&current).unwrap();
-    assert!(!sim.connected(&current));
+    assert!(!sim.connected(&current).unwrap());
     for _ in 0..2 {
         assert!(cleanup(root, sim.node("left")).await.is_empty());
         assert_eq!(left.observe(&claim).unwrap().unwrap().phase, Phase::Empty);
         assert!(paths(root, &claim.uid).iter().all(|path| !path.exists()));
         assert_eq!(right.observe(&claim).unwrap().unwrap(), peer);
-        assert!(sim.connected(&peer));
+        assert!(sim.connected(&peer).unwrap());
         assert_eq!(left.active(&new.device).unwrap(), new);
     }
 }
