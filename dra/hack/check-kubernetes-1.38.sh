@@ -1,5 +1,5 @@
 #!/bin/sh
-# Pin the server independently of the Rust schema and the kubelet source pin.
+# Pin the control plane independently of the Rust schema and kubelet source.
 set -eu
 cd "$(dirname "$0")/../.."
 
@@ -28,6 +28,35 @@ printf '%s  %s\n' "$digest" "$tmp/envtest.tar.gz" | shasum -a 256 -c -
 tar -xzf "$tmp/envtest.tar.gz" -C "$tmp"
 
 export KUBEBUILDER_ASSETS="$tmp/controller-tools/envtest"
+release=https://dl.k8s.io/release/v1.38.0
+download() {
+    curl --fail --silent --show-error --location --retry 3 "$release/$1" -o "$2"
+    printf '%s  %s\n' "$3" "$2" | shasum -a 256 -c -
+}
+
+case "$platform" in
+    linux-amd64)
+        download bin/linux/amd64/kube-scheduler "$KUBEBUILDER_ASSETS/kube-scheduler" \
+            deb4fa30c267934b503ecfba67755ee1037d6967ffe54a6e3a19b7e887670e72
+        download bin/linux/amd64/kube-controller-manager "$KUBEBUILDER_ASSETS/kube-controller-manager" \
+            f829b76c0b51be3cf9844ffc1842fc0bf7fc8be75baf661d269ea60dd9e9be9a
+        chmod +x "$KUBEBUILDER_ASSETS/kube-scheduler" "$KUBEBUILDER_ASSETS/kube-controller-manager"
+        ;;
+    darwin-arm64)
+        # Kubernetes publishes these server binaries for Linux only.
+        download kubernetes-src.tar.gz "$tmp/source.tar.gz" \
+            82f1b8950c8847204fac4c523b61b984fc5bb564fd0cec2c58e7674587c5fd26
+        mkdir "$tmp/source"
+        tar -xzf "$tmp/source.tar.gz" -C "$tmp/source"
+        (
+            cd "$tmp/source"
+            CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 GOTOOLCHAIN=local GOPROXY=off \
+                go build -mod=vendor -ldflags '-X k8s.io/component-base/version.gitVersion=v1.38.0' \
+                -o "$KUBEBUILDER_ASSETS/" ./cmd/kube-scheduler ./cmd/kube-controller-manager
+        )
+        ;;
+esac
+
 export K8S_OPENAPI_ENABLED_VERSION=1.37
 if ! cargo test --locked -p k8s-device-plugin-dra --example shared_fabric -- \
     --ignored --exact tests::apiserver::kubernetes_1_38 > "$tmp/result" 2>&1; then

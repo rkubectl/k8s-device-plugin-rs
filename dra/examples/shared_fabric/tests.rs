@@ -51,6 +51,11 @@ fn allocation(uid: &str) -> resourcev1::ResourceClaim {
     claim.allocation_results_mut().unwrap()[0].binding_conditions = Some(vec![READY.into()]);
     claim.allocation_results_mut().unwrap()[0].binding_failure_conditions =
         Some(vec![FAILED.into()]);
+    set_fabric_request(&mut claim);
+    claim
+}
+
+fn set_fabric_request(claim: &mut resourcev1::ResourceClaim) {
     let spec = resourcev1::ResourceClaimSpec {
         devices: Some(resourcev1::DeviceClaim {
             requests: Some(vec![resourcev1::DeviceRequest {
@@ -68,7 +73,6 @@ fn allocation(uid: &str) -> resourcev1::ResourceClaim {
         let spec = Some(spec);
     }
     claim.spec = spec;
-    claim
 }
 
 async fn body(request: http::Request<client::Body>) -> json::Value {

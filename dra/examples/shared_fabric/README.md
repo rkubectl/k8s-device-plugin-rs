@@ -30,21 +30,29 @@ For real cross-worker messaging in either node mode, use the separate
 ## Kubernetes 1.38 API check
 
 The [weekly compatibility workflow](../../../.github/workflows/kubernetes-1.38.yml)
-runs the controller and node plugin with the 1.37 Rust schema against a private Kubernetes
-v1.38.0 API server and etcd. To reproduce it on Linux x86-64 or macOS arm64,
-initialize the kubelet submodule and run from the repository root with
-Rust, authenticated GitHub CLI, `shasum`, `tar` and OpenSSL installed.
+runs the fabric controller and node plugin with the 1.37 Rust schema against
+a private Kubernetes v1.38.0 API server, scheduler, resource claim controller
+and etcd. To reproduce it on Linux x86-64 or macOS arm64, initialize the
+kubelet submodule and run from the repository root with Rust, authenticated
+GitHub CLI, `curl`, `shasum`, `tar` and OpenSSL installed. macOS also requires
+Go 1.27 or newer to build the scheduler and controller manager.
 
 ```sh
 sh dra/hack/check-kubernetes-1.38.sh
 ```
 
-The script verifies the pinned [envtest archive](https://github.com/kubernetes-sigs/controller-tools/releases/tag/envtest-v1.38.0)
-before extraction. The [test](tests/apiserver.rs) connects only to the
-loopback server using temporary credentials. It leaves kubeconfig untouched.
-For both required node operations and controller-only mode it checks slice
-publication and readback, recovery after a claim revision change, readiness,
-deallocation and guarded withdrawal.
+The script checks SHA-256 digests for the [envtest archive](https://github.com/kubernetes-sigs/controller-tools/releases/tag/envtest-v1.38.0)
+and the Kubernetes release binaries (Linux) or vendored source (macOS).
+The [test](tests/apiserver.rs) uses a temporary kubeconfig and privileged
+credentials scoped to the loopback server. It leaves your kubeconfig untouched.
+
+In both required and controller-only modes, the scheduler allocates a
+published device to a shared claim and reserves it for the first Pod. The
+test verifies that binding waits for fabric readiness through a stale claim
+revision and recovery. Two Pods then bind to different simulated Nodes using
+the same allocation. Deleting the first Pod preserves the other reservation.
+After the last Pod is deleted, the resource claim controller releases the
+allocation and the test verifies marker cleanup and guarded slice withdrawal.
 
 The mock kubelet client calls the example plugin over private Unix sockets.
 Two temporary worker directories hold separate metadata and CDI files. The
@@ -53,10 +61,9 @@ one worker while the other stays attached, then retries cleanup after claim
 deletion. It also checks that the plugin refuses early, deallocated and
 controller-only prepare requests.
 
-The fixture writes the allocation in place of a scheduler and uses privileged
-test credentials. It runs without worker VMs. Scheduling, deployment RBAC,
-real kubelet registration, workload mounts and hardware access still need
-separate validation.
+The fixture creates Node and Pod API objects without worker VMs. It does
+not run containers. Deployment RBAC, real kubelet registration and operation
+skipping, workload mounts and hardware access still need separate validation.
 
 ## How it works
 

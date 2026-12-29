@@ -45,7 +45,8 @@ repository and leaves the pin untouched. Review any difference, including
 comments, before deciding whether a wire change affects a driver.
 
 The protocol job builds the pinned bindings and checks RPC definitions.
-A second job exercises the [shared fabric against a 1.38 API server](https://github.com/rkubectl/k8s-device-plugin-rs/blob/main/dra/examples/shared_fabric/README.md#kubernetes-138-api-check)
-using the 1.37 bindings. The required 1.36 and 1.37 schema matrix continues separately.
+A second job exercises [shared fabric scheduling and claim cleanup](https://github.com/rkubectl/k8s-device-plugin-rs/blob/main/dra/examples/shared_fabric/README.md#kubernetes-138-api-check)
+with the Kubernetes 1.38 API server, scheduler and resource claim controller
+using the 1.37 Rust bindings. The required 1.36 and 1.37 schema matrix continues separately.
 See the [1.38 readiness assessment](https://github.com/rkubectl/k8s-device-plugin-rs/blob/main/docs/validation/4ipd-2026-12-28.md#kubernetes-138-readiness)
 for the live cluster and Rust binding prerequisites.

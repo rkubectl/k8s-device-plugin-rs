@@ -1,9 +1,12 @@
 //! Isolated API compatibility check. Never infer a client from the host.
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
 use std::process::Child;
 use std::process::Command;
 
+use k8s_openapi::apimachinery::pkg::api::resource as apiresource;
+use kube::api;
 use tokio::net;
 use tokio::time;
 use tokio_stream::wrappers::UnixListenerStream;
@@ -16,6 +19,32 @@ use super::*;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 struct Server(Child);
+
+impl Server {
+    fn component(assets: &Path, dir: &Utf8Path, name: &str, args: &[&str]) -> Result<Self> {
+        let mut command = Command::new(assets.join(name));
+        command.current_dir(dir).env_clear();
+        let version = Command::new(assets.join(name))
+            .env_clear()
+            .arg("--version")
+            .output()?;
+        assert!(version.status.success(), "{name} --version failed");
+        assert_eq!(
+            String::from_utf8(version.stdout)?.trim(),
+            "Kubernetes v1.38.0"
+        );
+        Ok(Self(
+            command
+                .args([
+                    "--kubeconfig=fixture.conf",
+                    "--leader-elect=false",
+                    "--secure-port=0",
+                ])
+                .args(args)
+                .spawn()?,
+        ))
+    }
+}
 
 impl Drop for Server {
     fn drop(&mut self) {
@@ -32,7 +61,7 @@ fn private_dir() -> io::Result<Utf8TempDir> {
 }
 
 #[tokio::test]
-#[ignore = "requires pinned envtest binaries and the 1.37 schema, run dra/hack/check-kubernetes-1.38.sh"]
+#[ignore = "requires pinned control plane binaries and the 1.37 schema, run dra/hack/check-kubernetes-1.38.sh"]
 async fn kubernetes_1_38() -> Result<()> {
     let assets = fs::canonicalize(env::var("KUBEBUILDER_ASSETS")?)?;
     let dir = private_dir()?;
@@ -44,6 +73,7 @@ async fn kubernetes_1_38() -> Result<()> {
         path.join("tokens"),
         format!("{token},fixture,fixture,system:masters\n"),
     )?;
+    fs::write(path.join("fixture.token"), &token)?;
     assert!(
         Command::new("openssl")
             .current_dir(path)
@@ -111,7 +141,47 @@ async fn kubernetes_1_38() -> Result<()> {
     })
     .await??;
     assert_eq!(client.apiserver_version().await?.git_version, "v1.38.0");
-    time::timeout(Duration::from_secs(60), exercise(&client)).await?
+    // Both clients resolve the CA and token relative to this private file.
+    fs::write(
+        path.join("fixture.conf"),
+        format!(
+            "apiVersion: v1
+kind: Config
+clusters:
+- name: local
+  cluster:
+    server: https://{addr}
+    certificate-authority: apiserver.crt
+users:
+- name: fixture
+  user:
+    tokenFile: fixture.token
+contexts:
+- name: local
+  context:
+    cluster: local
+    user: fixture
+current-context: local
+"
+        ),
+    )?;
+    let mut controller = Server::component(
+        &assets,
+        path,
+        "kube-controller-manager",
+        &["--controllers=resourceclaim-controller"],
+    )?;
+    let mut scheduler = Server::component(&assets, path, "kube-scheduler", &[])?;
+    tokio::select! {
+        result = time::timeout(Duration::from_secs(120), exercise(&client)) => result?,
+        result = async {
+            loop {
+                time::sleep(Duration::from_millis(250)).await;
+                assert_eq!(scheduler.0.try_wait()?, None, "kube-scheduler exited");
+                assert_eq!(controller.0.try_wait()?, None, "kube-controller-manager exited");
+            }
+        } => result,
+    }
 }
 
 async fn exercise(client: &kube::Client) -> Result<()> {
@@ -122,6 +192,59 @@ async fn exercise(client: &kube::Client) -> Result<()> {
             .cluster_k::<corev1::Namespace>()
             .create(&default(), &namespace)
             .await?;
+    }
+    let mut account = corev1::ServiceAccount::default();
+    account.metadata_mut().name = Some("default".into());
+    client
+        .namespaced_k::<corev1::ServiceAccount>(NAMESPACE)
+        .create(&default(), &account)
+        .await?;
+    let spec = resourcev1::DeviceClassSpec {
+        selectors: Some(vec![resourcev1::DeviceSelector {
+            cel: Some(resourcev1::CELDeviceSelector {
+                expression: format!("device.driver == '{DRIVER}'"),
+            }),
+        }]),
+        ..default()
+    };
+    k8s_openapi::k8s_if_ge_1_37! {
+        let spec = Some(spec);
+    }
+    let class = resourcev1::DeviceClass {
+        metadata: metav1::ObjectMeta {
+            name: Some("fabric".into()),
+            ..default()
+        },
+        spec,
+    };
+    client
+        .cluster_k::<resourcev1::DeviceClass>()
+        .create(&default(), &class)
+        .await?;
+    let nodes = client.nodes();
+    for name in ["worker-a", "worker-b"] {
+        let mut node = corev1::Node::default();
+        node.metadata_mut().name = Some(name.into());
+        node.labels_mut()
+            .insert("fabric.example.com/island".into(), "a".into());
+        let mut node = nodes.create(&default(), &node).await?;
+        // Stand in for the kubelet and node lifecycle controller. Capacity
+        // for one Pod forces the two consumers onto different workers.
+        let capacity = BTreeMap::from([("pods".into(), apiresource::Quantity("1".into()))]);
+        node.status = Some(corev1::NodeStatus {
+            allocatable: Some(capacity.clone()),
+            capacity: Some(capacity),
+            conditions: Some(vec![corev1::NodeCondition {
+                type_: "Ready".into(),
+                status: "True".into(),
+                ..default()
+            }]),
+            declared_features: Some(vec!["DRAOptionalNodeOperations".into()]),
+            ..default()
+        });
+        let mut node = nodes.replace_status(name, &default(), &node).await?;
+        node.spec.get_or_insert_default().taints = None;
+        nodes.replace(name, &default(), &node).await?;
     }
     let mut map = slot(0, &json::json!("Idle"));
     map.metadata_mut().uid = None;
@@ -135,6 +258,133 @@ async fn exercise(client: &kube::Client) -> Result<()> {
         lifecycle(client, mode).await?;
     }
     Ok(())
+}
+
+async fn submit(
+    client: &kube::Client,
+    name: &str,
+) -> Result<resourcev1::ResourceClaimConsumerReference> {
+    let pod = corev1::Pod {
+        metadata: metav1::ObjectMeta {
+            name: Some(name.into()),
+            ..default()
+        },
+        spec: Some(corev1::PodSpec {
+            automount_service_account_token: Some(false),
+            resource_claims: Some(vec![corev1::PodResourceClaim {
+                name: "fabric".into(),
+                resource_claim_name: Some("shared".into()),
+                ..default()
+            }]),
+            containers: vec![corev1::Container {
+                name: "participant".into(),
+                image: Some("busybox:1.37".into()),
+                resources: Some(corev1::ResourceRequirements {
+                    claims: Some(vec![corev1::ResourceClaim {
+                        name: "fabric".into(),
+                        ..default()
+                    }]),
+                    ..default()
+                }),
+                ..default()
+            }],
+            ..default()
+        }),
+        ..default()
+    };
+    let created = client.pods(NAMESPACE).create(&default(), &pod).await?;
+    Ok(resourcev1::ResourceClaimConsumerReference {
+        api_group: None,
+        resource: "pods".into(),
+        name: created.metadata.name.unwrap(),
+        uid: created.metadata.uid.unwrap(),
+    })
+}
+
+async fn reservations(
+    client: &kube::Client,
+    pods: &[&resourcev1::ResourceClaimConsumerReference],
+) -> Result<resourcev1::ResourceClaim> {
+    let claims = client.resource_claims(NAMESPACE);
+    let deadline = time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let claim = claims.get("shared").await?;
+        let refs = claim
+            .status
+            .as_ref()
+            .and_then(|s| s.reserved_for.as_deref())
+            .unwrap_or_default();
+        let allocation_matches = if pods.is_empty() {
+            claim.allocation().is_none() && claim.finalizers().is_empty()
+        } else {
+            claim.allocation().is_some()
+        };
+        if allocation_matches
+            && refs.len() == pods.len()
+            && pods.iter().all(|pod| refs.contains(pod))
+        {
+            return Ok(claim);
+        }
+        if time::Instant::now() >= deadline {
+            let events = client
+                .namespaced_k::<corev1::Event>(NAMESPACE)
+                .list(&default())
+                .await?;
+            panic!(
+                "waiting for {} reservations, found {refs:?}, events: {:?}",
+                pods.len(),
+                events.items.iter().map(|e| &e.message).collect::<Vec<_>>()
+            );
+        }
+        time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn assert_binding_pending(
+    client: &kube::Client,
+    pod: &resourcev1::ResourceClaimConsumerReference,
+) -> Result<()> {
+    // A reservation alone could race the scheduler's PreBind check. Wait for
+    // evidence that this Pod (names are reused between modes) reached it.
+    let events = client.namespaced_k::<corev1::Event>(NAMESPACE);
+    let filter = api::ListParams::default().fields(&format!(
+        "involvedObject.uid={},reason=BindingConditionsPending",
+        pod.uid
+    ));
+    let deadline = time::Instant::now() + Duration::from_secs(25);
+    while events.list(&filter).await?.items.is_empty() {
+        assert!(
+            time::Instant::now() < deadline,
+            "scheduler never reported pending binding"
+        );
+        time::sleep(Duration::from_millis(100)).await;
+    }
+    let current = client.pods(NAMESPACE).get(&pod.name).await?;
+    assert_eq!(current.metadata().uid.as_ref(), Some(&pod.uid));
+    assert!(current.spec.unwrap().node_name.is_none());
+    Ok(())
+}
+
+async fn bound_node(
+    client: &kube::Client,
+    pod: &resourcev1::ResourceClaimConsumerReference,
+) -> Result<String> {
+    let pods = client.pods(NAMESPACE);
+    let name = &pod.name;
+    let deadline = time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let current = pods.get(name).await?;
+        assert_eq!(current.metadata().uid.as_ref(), Some(&pod.uid));
+        if let Some(node) = current.spec.unwrap().node_name {
+            return Ok(node);
+        }
+        assert!(
+            time::Instant::now() < deadline,
+            "{name} never bound: {:?}",
+            current.status
+        );
+        time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 async fn lifecycle(client: &kube::Client, mode: NodeOperations) -> Result<()> {
@@ -153,19 +403,25 @@ async fn lifecycle(client: &kube::Client, mode: NodeOperations) -> Result<()> {
         panic!("expected one fabric slot")
     };
     assert_eq!(device.name, SLOT);
+    assert_eq!(device.binding_conditions, Some(vec![READY.into()]));
+    assert_eq!(device.binding_failure_conditions, Some(vec![FAILED.into()]));
     publisher.publish_once().await?;
     assert_eq!(
         slices.get(&slice.name_any()).await?.resource_version(),
         slice.resource_version()
     );
 
-    // Stand in for the scheduler. Match the fixture to the published slot.
     let claims = client.resource_claims(NAMESPACE);
-    let mut claim = allocation("");
-    claim.metadata_mut().uid = None;
-    claim.metadata_mut().resource_version = None;
-    claim.allocation_mut().unwrap().allocation_timestamp = Some(metav1::Time::now());
-    let result = &mut claim.allocation_results_mut().unwrap()[0];
+    let mut claim = resourcev1::ResourceClaim::default();
+    claim.metadata_mut().name = Some("shared".into());
+    set_fabric_request(&mut claim);
+    let created = claims.create(&default(), &claim).await?;
+    assert!(created.allocation().is_none());
+    let a = submit(client, "participant-a").await?;
+    let mut allocated = reservations(client, &[&a]).await?;
+    assert_eq!(allocated.uid(), created.uid());
+    assert!(fabric.allocated(&allocated));
+    let result = &allocated.allocation_results().unwrap()[0];
     assert_eq!(device.binding_conditions, result.binding_conditions);
     assert_eq!(
         device.binding_failure_conditions,
@@ -174,15 +430,8 @@ async fn lifecycle(client: &kube::Client, mode: NodeOperations) -> Result<()> {
     k8s_openapi::k8s_if_ge_1_37! {
         let expected = (mode == NodeOperations::SkipAll).then(|| vec!["*".into()]);
         assert_eq!(spec.skip_node_operations, expected);
-        result.skip_node_operations.clone_from(&spec.skip_node_operations);
+        assert_eq!(result.skip_node_operations, expected);
     }
-    let status = claim.status.take();
-    let mut created = claims.create(&default(), &claim).await?;
-    created.status = status;
-    let mut allocated = claims
-        .replace_status("shared", &default(), &created)
-        .await?;
-    assert!(fabric.allocated(&allocated));
     let uid = allocated.uid().unwrap();
     let first = Worker::new(client)?;
 
@@ -202,12 +451,19 @@ async fn lifecycle(client: &kube::Client, mode: NodeOperations) -> Result<()> {
         &State::Idle
     );
 
-    // Reserve, record Pending, activate and report Ready on fresh observations.
-    for _ in 0..4 {
+    // Reserve, record Pending and activate. Binding still needs the Ready report.
+    for _ in 0..3 {
         reconcile(client, &fabric).await?;
     }
+    assert_binding_pending(client, &a).await?;
+    reconcile(client, &fabric).await?;
     let active = Backend::read(client, SINGLE, &fabric).await?;
-    let mut ready = claims.get("shared").await?;
+    let first_node = bound_node(client, &a).await?;
+    let b = submit(client, "participant-b").await?;
+    let second_node = bound_node(client, &b).await?;
+    assert_ne!(first_node, second_node);
+    let ready = reservations(client, &[&a, &b]).await?;
+    assert_eq!(ready.allocation(), allocated.allocation());
     assert_ne!(stale.epoch(), active.epoch());
     assert!(fabric.ready(&ready, &active)?);
 
@@ -264,9 +520,16 @@ async fn lifecycle(client: &kube::Client, mode: NodeOperations) -> Result<()> {
         ready.resource_version()
     );
 
-    // The API server must drop device markers when the allocation is removed.
-    ready.status.as_mut().unwrap().allocation = None;
-    let released = claims.replace_status("shared", &default(), &ready).await?;
+    // Only the resource claim controller retires reservations and the allocation.
+    let pods = client.pods(NAMESPACE);
+    let delete = api::DeleteParams::default().grace_period(0);
+    pods.delete(&a.name, &delete).await?;
+    let remaining = reservations(client, &[&b]).await?;
+    assert_eq!(remaining.allocation(), ready.allocation());
+    assert!(fabric.ready(&remaining, &active)?);
+    pods.delete(&b.name, &delete).await?;
+    let released = reservations(client, &[]).await?;
+    assert_eq!(released.uid(), created.uid());
     assert!(released.device_statuses().is_none_or(<[_]>::is_empty));
     first
         .reject_prepare(&uid, "claim is not allocated:")

@@ -40,7 +40,7 @@ jobs:
       - run: cargo test --locked -p k8s-device-plugin-proto --all-features
 
   fabric:
-    name: Fabric controller and node RPCs against kube-apiserver v1.38.0
+    name: Fabric scheduling, claim lifecycle and node RPCs on Kubernetes v1.38.0
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
