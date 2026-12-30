@@ -121,6 +121,45 @@ The [recoverable node example](https://github.com/rkubectl/k8s-device-plugin-rs/
 shows how to replay a local effect after a lost reply or failed CDI write
 and how to preserve a replacement endpoint until its owner confirms drain.
 
+## Check a backend before deployment
+
+The opt-in `conformance` feature adds a destructive test for **one disposable
+slot**. Keep it out of inventory, isolate its traffic and stop other writers.
+Run the [in-memory example](https://github.com/rkubectl/k8s-device-plugin-rs/blob/main/dra-fabric/examples/conformance.rs)
+without cluster credentials from this checkout.
+
+```sh
+K8S_OPENAPI_ENABLED_VERSION=1.37 cargo run --locked -p k8s-device-plugin-dra-fabric --features conformance --example conformance
+```
+
+To test a driver against this checkout, use the same source for its normal
+and test dependencies. Adjust the path to the checkout and select the
+Kubernetes schema in the application.
+
+```toml
+[dev-dependencies]
+k8s-device-plugin-dra-fabric = { path = "../k8s-device-plugin-rs/dra-fabric", features = ["conformance"] }
+```
+
+Adapt `Device::run` in the example to call `conformance::check` with two
+test owners with distinct UIDs. Return a fresh authenticated
+[`FabricSnapshot`] on each read. Reopen your backend client between reads
+to exercise recovery. Classify only explicit stale or ambiguous operation
+errors as rejections. Probe effective access for the exact binding through
+an independent path. Bound each operation and propagate inconclusive results.
+
+Pass `None` for controller-only operation on 1.37. For required operations
+on either supported schema, implement `conformance::Node` on a test fixture.
+Inspect the actual local endpoint on retries. Supply verified drain evidence
+only for generation-specific detach. The suite attempts delayed cleanup
+and ambiguous UID-only unprepare after a replacement attaches.
+
+The suite checks cancellation, fresh epochs, stale writes and revocation
+before reuse. It stops on failure and leaves evidence for inspection. Check
+ownership and effective access before recovering a failed fixture. A passing
+simulation cannot establish physical isolation, crash durability or Kubernetes
+feature support. Test those separately on the target system.
+
 ## Independent slots in one pool
 
 Use [`FabricPool`] when several named claims can run concurrently on one

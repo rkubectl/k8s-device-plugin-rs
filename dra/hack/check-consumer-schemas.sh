@@ -196,6 +196,8 @@ tokio = { version = "1", features = ["macros", "rt"] }
 MANIFEST
             cp "$repo_root/dra-fabric/examples/consumer.rs" src/main.rs
             cargo run
+            cp "$repo_root/dra-fabric/examples/conformance.rs" src/main.rs
+            cargo run --features k8s-device-plugin-dra-fabric/conformance
             cat >> Cargo.toml <<MANIFEST
 camino = "1.2"
 camino-tempfile = "1.4"
@@ -209,6 +211,10 @@ MANIFEST
         fi
         if [ "$mode" = controller ] || [ "$mode" = fabric ]; then
             cargo tree --locked --edges normal,build --prefix none > controller.tree
+            if [ "$mode" = fabric ]; then
+                cargo tree --locked --edges normal,build --prefix none \
+                    --features k8s-device-plugin-dra-fabric/conformance >> controller.tree
+            fi
             if grep -E '^(async-nats|tonic|k8s-device-plugin-(proto|dra)) v' controller.tree; then
                 echo "$mode pulled in NATS or the kubelet stack" >&2
                 exit 1

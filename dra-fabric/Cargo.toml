@@ -12,6 +12,13 @@ readme = "README.md"
 all-features = true
 cargo-args = ["--config", 'env.K8S_OPENAPI_ENABLED_VERSION="1.37"']
 
+[features]
+conformance = []
+
+[[example]]
+name = "conformance"
+required-features = ["conformance"]
+
 [dependencies]
 async-trait.workspace = true
 k8s-openapi.workspace = true

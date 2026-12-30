@@ -42,6 +42,8 @@ pub use pool::access::Admission;
 pub use pool::access::MemberAccess;
 
 mod attachment;
+#[cfg(feature = "conformance")]
+pub mod conformance;
 mod membership;
 mod pool;
 
