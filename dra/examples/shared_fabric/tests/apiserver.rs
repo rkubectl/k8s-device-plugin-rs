@@ -342,29 +342,49 @@ async fn reservations(
     }
 }
 
-async fn assert_binding_pending(
+async fn assert_unbound(
     client: &kube::Client,
     pod: &resourcev1::ResourceClaimConsumerReference,
 ) -> Result<()> {
-    // A reservation alone could race the scheduler's PreBind check. Wait for
-    // evidence that this Pod (names are reused between modes) reached it.
-    let events = client.namespaced_k::<corev1::Event>(NAMESPACE);
-    let filter = api::ListParams::default().fields(&format!(
-        "involvedObject.uid={},reason=BindingConditionsPending",
-        pod.uid
-    ));
-    let deadline = time::Instant::now() + Duration::from_secs(25);
-    while events.list(&filter).await?.items.is_empty() {
-        assert!(
-            time::Instant::now() < deadline,
-            "scheduler never reported pending binding"
-        );
-        time::sleep(Duration::from_millis(100)).await;
-    }
     let current = client.pods(NAMESPACE).get(&pod.name).await?;
     assert_eq!(current.metadata().uid.as_ref(), Some(&pod.uid));
     assert!(current.spec.unwrap().node_name.is_none());
     Ok(())
+}
+
+async fn assert_unbound_event(
+    client: &kube::Client,
+    pod: &resourcev1::ResourceClaimConsumerReference,
+    reason: &str,
+    message: &str,
+) -> Result<()> {
+    // Names are reused between modes. Only accept events for this Pod UID.
+    let events = client.namespaced_k::<corev1::Event>(NAMESPACE);
+    let filter = api::ListParams::default()
+        .fields(&format!("involvedObject.uid={},reason={reason}", pod.uid));
+    let deadline = time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let observed = events.list(&filter).await?;
+        if observed
+            .items
+            .iter()
+            .any(|e| e.message.as_deref().is_some_and(|m| m.contains(message)))
+        {
+            break;
+        }
+        assert!(
+            time::Instant::now() < deadline,
+            "missing {reason} with {message:?} for {}: {:?}",
+            pod.name,
+            observed
+                .items
+                .iter()
+                .map(|e| &e.message)
+                .collect::<Vec<_>>()
+        );
+        time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_unbound(client, pod).await
 }
 
 async fn bound_node(
@@ -389,18 +409,146 @@ async fn bound_node(
     }
 }
 
+async fn mark_pending(
+    client: &kube::Client,
+    fabric: &FabricSlot,
+    pod: &resourcev1::ResourceClaimConsumerReference,
+) -> Result<()> {
+    reconcile(client, fabric).await?;
+    reconcile(client, fabric).await?;
+    assert_unbound_event(
+        client,
+        pod,
+        "BindingConditionsPending",
+        "waiting for binding conditions",
+    )
+    .await
+}
+
 async fn activate(
     client: &kube::Client,
     fabric: &FabricSlot,
     pod: &resourcev1::ResourceClaimConsumerReference,
 ) -> Result<String> {
-    // Reserve, record Pending and activate. Binding still needs the Ready report.
-    for _ in 0..3 {
-        reconcile(client, fabric).await?;
-    }
-    assert_binding_pending(client, pod).await?;
+    reconcile(client, fabric).await?;
+    assert_unbound(client, pod).await?;
     reconcile(client, fabric).await?;
     bound_node(client, pod).await
+}
+
+// Force a genuine conditional-write failure at activation. A lost race is
+// retryable and must neither publish Ready nor invalidate the pending epoch.
+async fn conflict_at_activation(client: &kube::Client, fabric: &FabricSlot) -> Result<String> {
+    let stale = Backend::read(client, SINGLE, fabric).await?;
+    let claims = client.resource_claims(NAMESPACE);
+    let revision = claims.get("shared").await?.resource_version();
+    let maps = client.config_maps(backend::SYSTEM);
+    let epoch = stale.epoch().to_owned();
+    let patch = json::json!({
+        "metadata": {
+            "resourceVersion": stale.map.resource_version(),
+            "annotations": { "fixture": epoch }
+        }
+    });
+    maps.patch(SINGLE.name, &default(), &api::Patch::Merge(&patch))
+        .await?;
+    let error = fabric.reconcile(client, stale).await.unwrap_err();
+    let source = error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<kube::Error>());
+    assert!(
+        matches!(source, Some(kube::Error::Api(status)) if status.code == 409),
+        "{error}"
+    );
+    let fresh = Backend::read(client, SINGLE, fabric).await?;
+    assert!(matches!(fresh.state(), State::Pending { .. }));
+    assert_eq!(fresh.epoch(), epoch);
+    assert_eq!(claims.get("shared").await?.resource_version(), revision);
+    Ok(epoch)
+}
+
+// A device can also give a definitive negative answer. Simulate its report
+// on the exact Pending revision, independently of retryable activation errors.
+async fn reject_provisioning(
+    client: &kube::Client,
+    fabric: &FabricSlot,
+    pod: &resourcev1::ResourceClaimConsumerReference,
+) -> Result<String> {
+    mark_pending(client, fabric, pod).await?;
+    let epoch = {
+        let pending = Backend::read(client, SINGLE, fabric).await?;
+        assert!(matches!(pending.state(), State::Pending { .. }));
+        pending.epoch().to_owned()
+    };
+    let claims = client.resource_claims(NAMESPACE);
+    let mut claim = reservations(client, &[pod]).await?;
+    assert!(fabric.allocated(&claim));
+    let [device] = claim
+        .status
+        .as_mut()
+        .unwrap()
+        .devices
+        .as_deref_mut()
+        .unwrap()
+    else {
+        panic!("expected one pending device");
+    };
+    let conditions = device.conditions.as_mut().unwrap();
+    assert!(
+        conditions
+            .iter()
+            .any(|c| c.type_ == READY && c.status == "False")
+    );
+    let failure = conditions.iter_mut().find(|c| c.type_ == FAILED).unwrap();
+    assert_eq!(failure.status, "False");
+    failure.status = "True".into();
+    failure.reason = "ProvisioningRejected".into();
+    failure.message = "Simulated device rejected the fabric".into();
+    failure.last_transition_time = metav1::Time::now();
+    let rejected = claims.replace_status("shared", &default(), &claim).await?;
+    assert_unbound_event(client, pod, "FailedScheduling", "ProvisioningRejected").await?;
+    await_deallocation(client, &rejected).await?;
+    // The scheduler may already have reallocated this UID. The missing
+    // marker must still retire the failed epoch before a fresh reservation.
+    reconcile(client, fabric).await?;
+    assert_eq!(
+        Backend::read(client, SINGLE, fabric).await?.state(),
+        &State::Idle
+    );
+    Ok(epoch)
+}
+
+async fn await_deallocation(
+    client: &kube::Client,
+    rejected: &resourcev1::ResourceClaim,
+) -> Result<()> {
+    // The same Pod may have been scheduled again before the next GET.
+    // Require an intervening deallocation with the failed marker cleared.
+    let params = api::WatchParams::default()
+        .fields("metadata.name=shared")
+        .disable_bookmarks()
+        .timeout(25);
+    let events = client
+        .resource_claims(NAMESPACE)
+        .watch(&params, &rejected.resource_version().unwrap())
+        .await?;
+    let mut events = std::pin::pin!(events);
+    loop {
+        let Some(api::WatchEvent::Modified(current)) = events.try_next().await? else {
+            panic!("expected deallocation after binding failure");
+        };
+        assert_eq!(current.uid(), rejected.uid());
+        if current.allocation().is_none() {
+            assert!(current.device_statuses().is_none_or(<[_]>::is_empty));
+            assert!(
+                current
+                    .status
+                    .and_then(|s| s.reserved_for)
+                    .is_none_or(|r| r.is_empty())
+            );
+            return Ok(());
+        }
+    }
 }
 
 async fn finish(
@@ -426,11 +574,20 @@ struct RetainedAttempt {
 async fn retained_attempt(client: &kube::Client, fabric: &FabricSlot) -> Result<RetainedAttempt> {
     let failed = submit(client, "first-a").await?;
     let allocated = reservations(client, &[&failed]).await?;
+    mark_pending(client, fabric, &failed).await?;
+    let epoch = conflict_at_activation(client, fabric).await?;
+    Worker::new(client)?
+        .reject_prepare(
+            &allocated.uid().unwrap(),
+            "device unavailable: no ready fabric",
+        )
+        .await?;
     let first_node = activate(client, fabric, &failed).await?;
     let succeeded = submit(client, "first-b").await?;
     assert_ne!(first_node, bound_node(client, &succeeded).await?);
     let shared = reservations(client, &[&failed, &succeeded]).await?;
     let active = Backend::read(client, SINGLE, fabric).await?;
+    assert_eq!(active.epoch(), epoch);
     assert_eq!(shared.allocation(), allocated.allocation());
     assert!(fabric.ready(&shared, &active)?);
 
@@ -449,7 +606,7 @@ async fn retained_attempt(client: &kube::Client, fabric: &FabricSlot) -> Result<
     Ok(RetainedAttempt {
         failed,
         succeeded,
-        epoch: active.epoch().into(),
+        epoch,
     })
 }
 
@@ -508,6 +665,8 @@ async fn assert_reservation_history(
             BTreeSet::from([succeeded.clone()]),
             BTreeSet::new(),
             BTreeSet::from([a.uid.clone()]),
+            BTreeSet::new(),
+            BTreeSet::from([a.uid.clone()]),
             BTreeSet::from([a.uid.clone(), b.uid.clone()]),
             BTreeSet::from([b.uid.clone()]),
             BTreeSet::new(),
@@ -541,16 +700,21 @@ async fn lifecycle(client: &kube::Client, mode: NodeOperations) -> Result<()> {
     );
 
     let claims = client.resource_claims(NAMESPACE);
-    let mut claim = resourcev1::ResourceClaim::default();
-    claim.metadata_mut().name = Some("shared".into());
-    set_fabric_request(&mut claim);
-    let created = claims.create(&default(), &claim).await?;
+    let created = {
+        let mut claim = resourcev1::ResourceClaim::default();
+        claim.metadata_mut().name = Some("shared".into());
+        set_fabric_request(&mut claim);
+        claims.create(&default(), &claim).await?
+    };
     assert!(created.allocation().is_none());
     let retained = retained_attempt(client, &fabric).await?;
     let a = submit(client, "participant-a").await?;
+    reservations(client, &[&a]).await?;
+    let rejected = reject_provisioning(client, &fabric, &a).await?;
     let mut allocated = reservations(client, &[&a]).await?;
     assert_eq!(allocated.uid(), created.uid());
     assert!(fabric.allocated(&allocated));
+    assert!(allocated.device_statuses().is_none_or(<[_]>::is_empty));
     let result = &allocated.allocation_results().unwrap()[0];
     assert_eq!(device.binding_conditions, result.binding_conditions);
     assert_eq!(
@@ -566,8 +730,12 @@ async fn lifecycle(client: &kube::Client, mode: NodeOperations) -> Result<()> {
     let first = Worker::new(client)?;
 
     reconcile(client, &fabric).await?;
-    let stale = Backend::read(client, SINGLE, &fabric).await?;
-    assert!(matches!(stale.state(), State::Pending { .. }));
+    let stale_epoch = {
+        let stale = Backend::read(client, SINGLE, &fabric).await?;
+        assert!(matches!(stale.state(), State::Pending { .. }));
+        stale.epoch().to_owned()
+    };
+    assert_ne!(stale_epoch, rejected);
     first
         .reject_prepare(&uid, "device unavailable: no ready fabric")
         .await?;
@@ -581,15 +749,17 @@ async fn lifecycle(client: &kube::Client, mode: NodeOperations) -> Result<()> {
         &State::Idle
     );
 
+    mark_pending(client, &fabric, &a).await?;
     let first_node = activate(client, &fabric, &a).await?;
     let active = Backend::read(client, SINGLE, &fabric).await?;
+    assert_ne!(active.epoch(), rejected);
     assert_ne!(active.epoch(), retained.epoch);
     let b = submit(client, "participant-b").await?;
     let second_node = bound_node(client, &b).await?;
     assert_ne!(first_node, second_node);
     let ready = reservations(client, &[&a, &b]).await?;
     assert_eq!(ready.allocation(), allocated.allocation());
-    assert_ne!(stale.epoch(), active.epoch());
+    assert_ne!(stale_epoch, active.epoch());
     assert!(fabric.ready(&ready, &active)?);
 
     let second = match mode {

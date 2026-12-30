@@ -46,19 +46,29 @@ and the Kubernetes release binaries (Linux) or vendored source (macOS).
 The [test](tests/apiserver.rs) uses a temporary kubeconfig and privileged
 credentials scoped to the loopback server. It leaves your kubeconfig untouched.
 
-In both required and controller-only modes, the scheduler binds two Pods
-to different simulated Nodes using one shared allocation. The fixture marks
-one Pod Failed and the other Succeeded, leaving both in the API. The
-resource claim controller must remove each reservation and release the
-allocation after the last consumer finishes.
+The test exercises two provisioning failures in both required and
+controller-only modes.
 
-The fixture then submits two replacement Pods against the same claim UID.
-Binding waits for fabric readiness through a stale claim revision and
-recovery with a fresh epoch. Deleting the first replacement preserves the
-other reservation. After the last deletion the test checks deallocation,
-marker cleanup and guarded slice withdrawal. A watch replays every claim
-revision from creation through deletion to catch even a brief return of a
-[terminal Pod's reservation](../../../docs/validation/1r51/README.md).
+1. A concurrent ConfigMap update makes the backend reject activation with
+   HTTP 409. The claim stays unready, prepare fails without installing files,
+   and a fresh read allows activation of the same pending epoch. Two Pods
+   share that allocation on different simulated Nodes. The fixture marks
+   one Failed and the other Succeeded and keeps both in the API while the
+   resource claim controller removes their reservations and releases the slot.
+2. For a replacement Pod, the fixture sets the device's `Failed=True`
+   condition on the exact Pending claim revision. This simulates a definitive
+   device rejection. Ordinary backend errors remain retryable because a
+   write may have committed before its reply was lost. The test requires
+   a `FailedScheduling` event for that Pod with the rejection reason, an
+   unbound Pod and deallocation with no remaining device status. Kubernetes
+   retries the same Pod and claim UID. The controller retires the failed
+   epoch, rejects a stale claim revision and reports Ready on a fresh epoch.
+
+A second replacement joins the recovered allocation. Deleting the first
+preserves the other reservation. After the last deletion the test checks
+deallocation, marker cleanup and guarded slice withdrawal. A watch replays
+every claim revision from creation through deletion to catch even a brief
+return of a [terminal Pod's reservation](../../../docs/validation/1r51/README.md).
 The test supplies Pod status and creates replacements directly. The linked
 live test also exercises Job retries and real kubelets.
 
