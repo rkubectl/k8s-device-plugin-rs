@@ -1,9 +1,86 @@
 # Next DRA adapters
 
-Tracking: `k8s-device-plugin-rs-qt7.6`, a standalone deferred epic. Its
-historical ID and completed child IDs are retained for existing references.
+## Shared fabric and node-local endpoints (2026-12-30)
 
-## Current roadmap (2026-11-06)
+The next consumer milestone is [#10](https://github.com/rkubectl/k8s-device-plugin-rs/issues/10).
+Two Pods share an island and address block. Each also requests a local NIC
+and accelerator. One controller must see both endpoints before binding.
+The [proposal](../../openspec/changes/support-fabric-endpoint-claims/proposal.md),
+[design](../../openspec/changes/support-fabric-endpoint-claims/design.md) and
+[task list](../../openspec/changes/support-fabric-endpoint-claims/tasks.md)
+track this milestone under Beads epic `8te9`. The existing dedicated
+namespace policy is sufficient for the first deployment example.
+
+### Delivery order
+
+| Order | Work | Evidence needed |
+|---|---|---|
+| 1 | [#14](https://github.com/rkubectl/k8s-device-plugin-rs/issues/14) · `8te9.1` · Edit device conditions by type | A retry preserves another writer's new condition. Explicit removal, merged limits, allocation checks and old replacement semantics pass. |
+| 2 | [#12](https://github.com/rkubectl/k8s-device-plugin-rs/issues/12) · `8te9.2` · Observe extra claims and unbound candidates | Resolve a generated local claim alongside one direct fabric reference. Keep unbound candidates out of access decisions and preserve strict defaults. |
+| 3 | [#10](https://github.com/rkubectl/k8s-device-plugin-rs/issues/10) · `8te9.3` · Combine both APIs | Show both successful scheduling and bounded failure with a missing peer. Verify stale work, restart, teardown and reuse in the two-slot fixture. |
+| 4 | [#11](https://github.com/rkubectl/k8s-device-plugin-rs/issues/11) · `c3yr` · Opt into all namespaces | Prove safe retirement under namespace churn and late allocations before offering the option. |
+| 5 | [#13](https://github.com/rkubectl/k8s-device-plugin-rs/issues/13) · `gf2o` · Discover PodGroup reservations | Reuse the [gated workload fixture](../dra-workload-claims.md) after direct reservation discovery works. |
+
+Start with #14 because it benefits independent drivers. #12 can proceed
+independently. Both feed #10. Use the same driver with distinct cluster
+and node pool names and a stable cluster writer. Keep the shared claim
+exclusive to one slot. Use [binding conditions](../dra-binding-conditions.md)
+on each NIC for collective programming, leaving slot readiness independent
+of Pod arrival. Node preparation follows binding. Application-level
+collective startup remains a separate, optional step.
+
+**Release decision.** Assess an additive crates.io release after the first
+three items. Require a documented external consumer, both schema builds,
+the two-Pod proof on 1.37, green CI and the regular 1.38 checks on the
+candidate. Review source compatibility and package contents before choosing
+a version. Neither wider tenancy nor gated group discovery blocks that
+decision. Record simulator, scheduler, kubelet and broker results separately.
+
+### Independent policy work
+
+- **All namespaces.** Plan a separate opt-in scope across controller,
+  worker and retirement operations. Keep existing single and fixed-set
+  defaults, RBAC and drain rules intact. Document cluster-wide read and
+  status privileges, admission, quota and tenant isolation. Preserve full
+  owner identity, epoch checks and occupancy before authorization. Stop new
+  allocations and account for pending work before retirement. Require
+  complete fresh observations before release and again before withdrawal,
+  no allocations anywhere for the driver and pool, confirmed revocation
+  and every slot idle. Unrelated claims may remain. Test late allocations,
+  malformed lists, namespace recreation and equal claim names. A single
+  empty result cannot prove quiescence. Defer dynamic label selection.
+- **PodGroups.** Keep the default profiles unchanged. Discover the served
+  API and required gates. Verify the group UID, generated claim mapping,
+  owner and group reservation before considering member Pods. A group
+  reference alone cannot prove scheduling or access rights. Bound discovery
+  and document any broader RBAC. Test unscheduled members, replacement
+  groups with reused names, per-replica isolation and garbage collection.
+
+### Existing work to carry forward
+
+- [v0.11.3](v0.11.3-release.md) supplies the conformance checks and recovery
+  examples. Keep the [NATS checks](../../dra/examples/nats_fabric/README.md)
+  added on main for actual TLS traffic, isolation, retired keys and lost
+  confirmation with persistent ConfigMaps. Reuse the simulated switch for
+  local attachment and interrupted recovery. Reassess a shared asynchronous
+  conformance API only if another backend needs the same request, confirmation
+  and enrollment steps.
+- Keep the 1.36 and 1.37 consumer matrix and the 1.38 scheduler, claim,
+  protocol and node RPC checks with 1.37 bindings. Full two-worker 1.38
+  replay (`wtd6`) still needs a qualified native arm64 image and the
+  [matched 1.37 baseline](../validation/rj24-2026-12-19.json). Retain the
+  current runner through replay. Revisit the private Rust validation tool
+  (`qr2n`) after parity evidence is available.
+- Physical qualification (`d9zy`) needs a device model, control API,
+  isolated test endpoints and a rollback procedure. Verify traffic and
+  revocation independently of controller state across lost replies, an
+  offline worker and reassignment. The consumer request supplies a topology
+  but no test hardware.
+- The advanced-adapter backlog (`qt7.6`) remains deferred. A NIC request
+  alone does not specify a post-CNI update contract, capacity sharing or
+  new attribute semantics.
+
+## Earlier adapter roadmap (2026-11-06)
 
 The original `qt7` framework baseline is complete: `qt7.1` through `qt7.5`
 delivered the v1.36 contract and reproducible validation image, native baseline
