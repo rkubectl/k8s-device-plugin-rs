@@ -123,10 +123,76 @@ impl PodSelection<'_> {
 pub struct MembershipPolicy<'a> {
     pub namespace: &'a str,
     pub claim: &'a str,
-    /// Local name of the Pod's single direct ResourceClaim reference.
+    /// Local name of the Pod's direct fabric ResourceClaim reference.
     pub alias: &'a str,
     pub service_account: &'a str,
     pub pods: PodSelection<'a>,
+}
+
+/// Which other ResourceClaims a fabric consumer may reference.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum PodClaimPolicy {
+    /// Require the fabric to be the Pod's only claim.
+    #[default]
+    FabricOnly,
+    /// Permit other claims alongside one unambiguous direct fabric reference.
+    AllowAdditional,
+}
+
+/// A namespaced claim reference from a Pod, keyed by its local alias.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PodClaim {
+    /// A directly named ResourceClaim.
+    Direct(String),
+    /// A template and the generated claim name, when reported by Pod status.
+    Template {
+        template: String,
+        claim: Option<String>,
+    },
+}
+
+impl PodClaim {
+    /// ResourceClaim name in the Pod's namespace, if known.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Self::Direct(name) => Some(name),
+            Self::Template { claim, .. } => claim.as_deref(),
+        }
+    }
+}
+
+/// Pod binding observed independently of claim reservation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PodBinding {
+    /// A Pending Pod without a node assignment.
+    Unbound,
+    /// The Pod has a nonempty `spec.nodeName`.
+    Bound { node_name: String },
+}
+
+/// Evidence for planning endpoint setup. A candidate cannot authorize access.
+#[derive(Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct PodCandidate {
+    pub name: String,
+    pub binding: PodBinding,
+    /// Local aliases from this Pod, including the direct fabric reference.
+    pub claims: BTreeMap<String, PodClaim>,
+}
+
+/// Reserved Pods for pre-binding planning, including parent and reservation
+/// evidence in comparisons. Recheck the full observation before programming.
+#[derive(Debug, PartialEq)]
+pub struct PodCandidates(Membership<PodCandidate>);
+
+impl PodCandidates {
+    /// Planning evidence keyed by Pod UID. Use [`MembershipPolicy::observe`]
+    /// or [`MembershipPolicy::observe_with_claims`] separately for access.
+    #[must_use]
+    pub fn pods(&self) -> &BTreeMap<String, PodCandidate> {
+        self.0.members()
+    }
 }
 
 /// One observation, including evidence for revalidation even when no Pod joined.
@@ -226,12 +292,70 @@ impl MembershipPolicy<'_> {
         )
     }
 
-    fn eligible(self, pod: &corev1::Pod, name: &str, uid: &str) -> bool {
+    fn is_fabric_reference(self, reference: &corev1::PodResourceClaim) -> bool {
+        reference.name == self.alias
+            && reference.resource_claim_name.as_deref() == Some(self.claim)
+            && reference.resource_claim_template_name.is_none()
+    }
+
+    fn claims(
+        self,
+        pod: &corev1::Pod,
+        policy: PodClaimPolicy,
+    ) -> Option<BTreeMap<String, PodClaim>> {
+        let references = pod.spec.as_ref()?.resource_claims.as_deref()?;
+        if (policy == PodClaimPolicy::FabricOnly && references.len() != 1)
+            || !references
+                .iter()
+                .any(|reference| self.is_fabric_reference(reference))
+        {
+            return None;
+        }
+        // Only template aliases may consume a generated name. Unmatched or
+        // repeated status entries make the mapping ambiguous.
+        let statuses = pod
+            .status
+            .as_ref()?
+            .resource_claim_statuses
+            .as_deref()
+            .unwrap_or_default();
+        let mut generated = BTreeMap::new();
+        for status in statuses {
+            if generated
+                .insert(status.name.as_str(), status.resource_claim_name.as_ref())
+                .is_some()
+            {
+                return None;
+            }
+        }
+        let mut claims = BTreeMap::new();
+        for reference in references {
+            let alias = &reference.name;
+            let claim = match (
+                &reference.resource_claim_name,
+                &reference.resource_claim_template_name,
+            ) {
+                (Some(name), None) if !name.is_empty() => PodClaim::Direct(name.clone()),
+                (None, Some(template)) if !template.is_empty() => PodClaim::Template {
+                    template: template.clone(),
+                    claim: generated.remove(alias.as_str()).flatten().cloned(),
+                },
+                _ => return None,
+            };
+            if alias.is_empty()
+                || claim.name() == Some("")
+                || (alias != self.alias && claim.name() == Some(self.claim))
+                || claims.insert(alias.clone(), claim).is_some()
+            {
+                return None;
+            }
+        }
+        generated.is_empty().then_some(claims)
+    }
+
+    fn matches_pod(self, pod: &corev1::Pod, name: &str, uid: &str) -> bool {
         let meta = pod.metadata();
         let Some(spec) = &pod.spec else {
-            return false;
-        };
-        let Some([reference]) = spec.resource_claims.as_deref() else {
             return false;
         };
         meta.name.as_deref() == Some(name)
@@ -243,16 +367,9 @@ impl MembershipPolicy<'_> {
                 Some("Pending" | "Running")
             )
             && spec.service_account_name.as_deref() == Some(self.service_account)
-            && spec
-                .node_name
-                .as_deref()
-                .is_some_and(|node| !node.is_empty())
-            && reference.name == self.alias
-            && reference.resource_claim_name.as_deref() == Some(self.claim)
-            && reference.resource_claim_template_name.is_none()
     }
 
-    /// Read the active claim and project eligible Pods to application evidence.
+    /// Read the active claim and project bound Pods with only the direct fabric claim.
     /// Return `None` from `project` to exclude a Pod. Keep it free of side effects,
     /// as another attempt for the same index or a later read error can invalidate it.
     ///
@@ -260,6 +377,89 @@ impl MembershipPolicy<'_> {
     /// Returns API errors, malformed allocation evidence and oversized reservation
     /// lists. Discard the whole observation on error and retry with fresh state.
     pub async fn observe<T>(
+        self,
+        client: &kube::Client,
+        slot: &FabricSlot,
+        snapshot: &impl FabricSnapshot,
+        project: impl Fn(&corev1::Pod) -> Option<T>,
+    ) -> io::Result<Membership<T>> {
+        self.discover(client, slot, snapshot, |pod| {
+            let spec = pod.spec.as_ref()?;
+            let [reference] = spec.resource_claims.as_deref()? else {
+                return None;
+            };
+            if spec.node_name.is_none_or_empty() || !self.is_fabric_reference(reference) {
+                return None;
+            }
+            project(pod)
+        })
+        .await
+    }
+
+    /// Allow additional claims on bound members. The projection receives
+    /// every claim keyed by local alias, including the direct fabric claim.
+    /// Template references must have resolved names before projection.
+    /// Retain any evidence needed for revalidation in the projected value.
+    /// Keep the projection free of side effects as in [`Self::observe`].
+    ///
+    /// # Errors
+    /// Propagates the same observation errors as [`Self::observe`].
+    pub async fn observe_with_claims<T>(
+        self,
+        client: &kube::Client,
+        slot: &FabricSlot,
+        snapshot: &impl FabricSnapshot,
+        project: impl Fn(&corev1::Pod, BTreeMap<String, PodClaim>) -> Option<T>,
+    ) -> io::Result<Membership<T>> {
+        self.discover(client, slot, snapshot, |pod| {
+            if pod.spec.as_ref()?.node_name.is_none_or_empty() {
+                return None;
+            }
+            let claims = self.claims(pod, PodClaimPolicy::AllowAdditional)?;
+            if claims.values().any(|claim| claim.name().is_none()) {
+                return None;
+            }
+            project(pod, claims)
+        })
+        .await
+    }
+
+    /// Observe reserved Pods before or after binding for endpoint planning.
+    ///
+    /// A template without a generated name stays visible as unresolved.
+    /// Resolve and verify endpoint claims separately before programming.
+    /// This observation never invokes an access projection.
+    ///
+    /// # Errors
+    /// Propagates the same observation errors as [`Self::observe`].
+    pub async fn observe_candidates(
+        self,
+        client: &kube::Client,
+        slot: &FabricSlot,
+        snapshot: &impl FabricSnapshot,
+        policy: PodClaimPolicy,
+    ) -> io::Result<PodCandidates> {
+        self.discover(client, slot, snapshot, |pod| {
+            let binding = match pod.spec.as_ref()?.node_name.as_deref() {
+                Some(node) if !node.is_empty() => PodBinding::Bound {
+                    node_name: node.into(),
+                },
+                _ if pod.status.as_ref()?.phase.as_deref() == Some("Pending") => {
+                    PodBinding::Unbound
+                }
+                _ => return None,
+            };
+            Some(PodCandidate {
+                name: pod.metadata().name.clone()?,
+                binding,
+                claims: self.claims(pod, policy)?,
+            })
+        })
+        .await
+        .map(PodCandidates)
+    }
+
+    async fn discover<T>(
         self,
         client: &kube::Client,
         slot: &FabricSlot,
@@ -302,7 +502,7 @@ impl MembershipPolicy<'_> {
             let Some(pod) = pods.get_opt(name).await.map_err(io::Error::other)? else {
                 continue;
             };
-            if self.eligible(&pod, name, &candidate.uid)
+            if self.matches_pod(&pod, name, &candidate.uid)
                 && parent
                     .as_ref()
                     .is_none_or(|p| self.pods.controls(p, &pod, candidate.index))

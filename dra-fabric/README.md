@@ -293,6 +293,67 @@ backend owner, epoch and revision. The caller handles authentication and
 confirmed revocation before granting replacements. Membership changes alone
 leave an active allocation intact, even when the last Pod departs.
 
+### Planning local endpoints before binding
+
+Use [`MembershipPolicy::observe_candidates`] when a controller must program
+a NIC before the scheduler can bind a Pod. Select [`PodClaimPolicy::FabricOnly`]
+for one direct fabric claim or [`PodClaimPolicy::AllowAdditional`] to allow
+other claims, such as a per-Pod NIC and accelerator from a template.
+The fabric claim itself still requires exactly one exclusive device.
+
+```rust
+use k8s_device_plugin_dra_fabric::FabricSlot;
+use k8s_device_plugin_dra_fabric::FabricSnapshot;
+use k8s_device_plugin_dra_fabric::MembershipPolicy;
+use k8s_device_plugin_dra_fabric::PodBinding;
+use k8s_device_plugin_dra_fabric::PodCandidates;
+use k8s_device_plugin_dra_fabric::PodClaim;
+use k8s_device_plugin_dra_fabric::PodClaimPolicy;
+
+async fn inspect(
+    policy: MembershipPolicy<'_>,
+    client: &kube::Client,
+    slot: &FabricSlot,
+    snapshot: &impl FabricSnapshot,
+) -> std::io::Result<PodCandidates> {
+    let observed = policy
+        .observe_candidates(client, slot, snapshot, PodClaimPolicy::AllowAdditional)
+        .await?;
+    for (uid, pod) in observed.pods() {
+        if let PodBinding::Unbound = pod.binding {
+            match pod.claims.get("local").and_then(PodClaim::name) {
+                Some(name) => println!("Pod {uid} needs allocation checks for {name}"),
+                None => println!("Pod {uid} has no resolved local claim yet"),
+            }
+        }
+    }
+    Ok(observed)
+}
+```
+
+The controller reads the same reserved Pods and parent as ordinary
+discovery. It joins template aliases to `status.resourceClaimStatuses`
+in that Pod read. Duplicate aliases, conflicting generated names or a second
+reference to the fabric exclude the Pod. A Pending Pod without a node is
+[`PodBinding::Unbound`]. A missing generated name leaves setup pending.
+Grant the controller namespaced `get` on the endpoint claims it must verify.
+Check the claim UID, template ownership, reservation, devices and locality
+before programming. A pool name alone cannot establish the chosen node.
+
+Compare the complete [`PodCandidates`] again before acting, including
+parent and reservation evidence. Recheck endpoint claims and fence the
+backend owner, epoch and revision independently. Discard stale plans and
+retry read errors. Reservations alone never authorize credentials, attachment
+or traffic.
+
+For **bound** Pods with extra claims, use
+[`MembershipPolicy::observe_with_claims`]. Its callback receives the Pod
+and all claims keyed by local alias only after template names resolve.
+Keep the evidence you need in the callback result. The
+[consumer example](https://github.com/rkubectl/k8s-device-plugin-rs/blob/main/dra-fabric/examples/consumer.rs)
+shows both reads. Existing [`MembershipPolicy::observe`] callers keep the
+single-claim, bound-only policy.
+
 ## Planning member access
 
 Use [`FabricPool::plan_access`] after allocation reconciliation and fresh

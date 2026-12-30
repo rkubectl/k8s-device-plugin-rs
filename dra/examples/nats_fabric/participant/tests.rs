@@ -11,6 +11,8 @@ use k8s_device_plugin_test::kube_mock::mock_kube_client;
 
 use super::*;
 
+mod candidates;
+
 fn claim() -> resourcev1::ResourceClaim {
     let mut status = kube_mock::allocated_claim_status(DRIVER, POOL, SLOT, "fabric");
     status.reserved_for = Some(vec![resourcev1::ResourceClaimConsumerReference {

@@ -8,9 +8,9 @@
 
 ## 2. Candidate discovery · 8te9.2 · #12
 
-- [ ] 2.1 Add opt-in extra references with exactly one direct fabric match. Test default exclusion, conflicting aliases and duplicate targets, generated local claims and rejection of multi-device fabric allocations.
-- [ ] 2.2 Expose planning evidence separately. Test unbound-to-bound transitions, missing template resolution, stale UID, parent or index ambiguity, service account, termination, bounded reads and changed reservations. Verify unbound evidence never enters the grant path.
-- [ ] 2.3 Document read permissions, revalidation and projection of claim references. Run an isolated consumer on both schemas and verify the default NATS membership tests.
+- [x] 2.1 Add opt-in extra references with exactly one direct fabric match. Test default exclusion, conflicting aliases and duplicate targets, generated local claims and rejection of multi-device fabric allocations.
+- [x] 2.2 Expose planning evidence separately. Test unbound-to-bound transitions, missing template resolution, stale UID, parent or index ambiguity, service account, termination, bounded reads and changed reservations. Verify unbound evidence never enters the grant path.
+- [x] 2.3 Document read permissions, revalidation and projection of claim references. Run an isolated consumer on both schemas and verify the default NATS membership tests.
 
 ## 3. Reference driver · 8te9.3 · #10
 

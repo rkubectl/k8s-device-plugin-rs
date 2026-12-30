@@ -19,7 +19,13 @@ use k8s_device_plugin_dra_fabric::FabricAttachment;
 use k8s_device_plugin_dra_fabric::FabricPool;
 use k8s_device_plugin_dra_fabric::FabricSlot;
 use k8s_device_plugin_dra_fabric::FabricSnapshot;
+use k8s_device_plugin_dra_fabric::Membership;
+use k8s_device_plugin_dra_fabric::MembershipPolicy;
 use k8s_device_plugin_dra_fabric::Owner;
+use k8s_device_plugin_dra_fabric::PodCandidates;
+use k8s_device_plugin_dra_fabric::PodClaim;
+use k8s_device_plugin_dra_fabric::PodClaimPolicy;
+use k8s_device_plugin_dra_fabric::PodSelection;
 use k8s_device_plugin_dra_fabric::State;
 
 const DRIVER: &str = "fabric.example.com";
@@ -144,6 +150,50 @@ pub async fn reconcile(
         .await
         .map_err(io::Error::other)?;
     slot.reconcile(client, device.read()).await
+}
+
+fn policy() -> MembershipPolicy<'static> {
+    MembershipPolicy {
+        namespace: "workload",
+        claim: "bus",
+        alias: "fabric",
+        service_account: "trainer",
+        pods: PodSelection::Named(&["left", "right"]),
+    }
+}
+
+/// Before binding, retain the whole observation and verify each local
+/// endpoint allocation separately. A reservation alone grants no access.
+pub async fn endpoint_candidates(
+    client: &kube::Client,
+    slot: &FabricSlot,
+    device: &Device,
+) -> io::Result<PodCandidates> {
+    policy()
+        .observe_candidates(
+            client,
+            slot,
+            &device.read(),
+            PodClaimPolicy::AllowAdditional,
+        )
+        .await
+}
+
+/// After binding, retain both the assigned node and the local claim reference
+/// for revalidation. The driver still authenticates each participant.
+pub async fn bound_endpoints(
+    client: &kube::Client,
+    slot: &FabricSlot,
+    device: &Device,
+) -> io::Result<Membership<(String, PodClaim)>> {
+    policy()
+        .observe_with_claims(client, slot, &device.read(), |pod, mut claims| {
+            Some((
+                pod.spec.as_ref()?.node_name.clone()?,
+                claims.remove("local")?,
+            ))
+        })
+        .await
 }
 
 /// Use with DraPluginService and the metadata adapter in Required mode only.

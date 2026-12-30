@@ -11,6 +11,109 @@ const POLICY: MembershipPolicy<'_> = MembershipPolicy {
     },
 };
 
+fn direct(alias: &str, name: &str) -> corev1::PodResourceClaim {
+    corev1::PodResourceClaim {
+        name: alias.into(),
+        resource_claim_name: Some(name.into()),
+        ..default()
+    }
+}
+
+fn local() -> corev1::PodResourceClaim {
+    corev1::PodResourceClaim {
+        name: "local".into(),
+        resource_claim_template_name: Some("endpoints".into()),
+        ..default()
+    }
+}
+
+fn pod_with_claims(
+    references: Vec<corev1::PodResourceClaim>,
+    generated: &[(&str, &str)],
+) -> corev1::Pod {
+    corev1::Pod {
+        spec: Some(corev1::PodSpec {
+            resource_claims: Some(references),
+            ..default()
+        }),
+        status: Some(corev1::PodStatus {
+            resource_claim_statuses: Some(
+                generated
+                    .iter()
+                    .map(|&(alias, name)| corev1::PodResourceClaimStatus {
+                        name: alias.into(),
+                        resource_claim_name: Some(name.into()),
+                    })
+                    .collect(),
+            ),
+            ..default()
+        }),
+        ..default()
+    }
+}
+
+#[test]
+fn extra_claims_are_explicit_and_resolved_by_alias() {
+    let pod = pod_with_claims(
+        vec![local(), direct("bus", "shared"), direct("other", "cache")],
+        &[("local", "worker-0-nic")],
+    );
+    assert!(POLICY.claims(&pod, PodClaimPolicy::default()).is_none());
+    let claims = POLICY
+        .claims(&pod, PodClaimPolicy::AllowAdditional)
+        .unwrap();
+    assert_eq!(claims["bus"], PodClaim::Direct("shared".into()));
+    assert_eq!(claims["other"].name(), Some("cache"));
+    assert_eq!(
+        claims["local"],
+        PodClaim::Template {
+            template: "endpoints".into(),
+            claim: Some("worker-0-nic".into()),
+        }
+    );
+}
+
+#[test]
+fn extra_claims_cannot_disguise_or_duplicate_the_fabric_reference() {
+    let fabric = || direct("bus", "shared");
+    for pod in [
+        pod_with_claims(vec![direct("other", "shared")], &[]),
+        pod_with_claims(vec![fabric(), direct("bus", "other")], &[]),
+        pod_with_claims(vec![fabric(), direct("other", "shared")], &[]),
+        pod_with_claims(vec![fabric(), local(), local()], &[]),
+        pod_with_claims(vec![fabric(), local()], &[("local", "shared")]),
+        pod_with_claims(vec![fabric(), local()], &[("local", "a"), ("local", "b")]),
+        pod_with_claims(vec![fabric(), local()], &[("bus", "other")]),
+        pod_with_claims(vec![fabric(), local()], &[("local", "")]),
+        pod_with_claims(vec![fabric(), direct("", "other")], &[]),
+        pod_with_claims(vec![fabric(), direct("other", "")], &[]),
+        pod_with_claims(
+            vec![corev1::PodResourceClaim {
+                name: "bus".into(),
+                ..local()
+            }],
+            &[("bus", "shared")],
+        ),
+        pod_with_claims(
+            vec![
+                fabric(),
+                corev1::PodResourceClaim {
+                    resource_claim_name: Some("other".into()),
+                    ..local()
+                },
+            ],
+            &[],
+        ),
+    ] {
+        assert!(
+            POLICY
+                .claims(&pod, PodClaimPolicy::AllowAdditional)
+                .is_none(),
+            "{pod:?}"
+        );
+    }
+}
+
 #[test]
 fn reads_only_exact_names_or_canonical_indexes() {
     let named = PodSelection::Named(&["one", "two"]);
