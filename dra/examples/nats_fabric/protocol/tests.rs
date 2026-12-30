@@ -140,6 +140,25 @@ async fn incomplete_replaced_and_inconsistent_records_fail_closed() {
     assert_eq!(worker.epoch(), "store:1");
 }
 
+#[test]
+fn same_claim_reacquires_a_distinct_broker_account() {
+    let mut observed = observation();
+    for (epoch, account) in [
+        ("store:1", "fabric-slot-0-claim-store-1"),
+        ("store:2", "fabric-slot-0-claim-store-2"),
+    ] {
+        let open = Request {
+            epoch: epoch.into(),
+            ..request(Policy::Open(default()))
+        };
+        observed.confirmed.insert(SLOT.into(), open);
+        assert_eq!(
+            observed.accounts().unwrap(),
+            BTreeMap::from([(account.into(), default())])
+        );
+    }
+}
+
 #[tokio::test]
 async fn exact_confirmation_survives_retry_but_never_crosses_incarnations() {
     let (client, _) = mock_kube_client();

@@ -59,6 +59,27 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked --workspace --all-targets ${{ matrix.features }}
       - run: cargo test --locked --workspace --doc ${{ matrix.features }}
+      - name: Verify NATS fabric traffic across allocation handoff
+        if: matrix.features == ''
+        shell: bash
+        run: |
+          broker=nats-server-v2.15.4-linux-amd64
+          dir=$(mktemp -d)
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/nats-io/nats-server/releases/download/v2.15.4/$broker.tar.gz" -o "$dir/broker.tar.gz"
+          echo "f18e89a0646174fef4eae3ba9f6e8bec96f277657f089f1c2e6b51d3f37b9d85  $dir/broker.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/broker.tar.gz" -C "$dir" "$broker/nats-server"
+          export PATH="$dir/$broker:$PATH"
+          cargo test --locked -p k8s-device-plugin-dra --example nats_fabric -- \
+            --ignored --exact server::tests::reload_and_revoke | tee "$dir/result"
+          grep -F 'test result: ok. 1 passed' "$dir/result"
+          cargo test --locked -p k8s-device-plugin-dra --example shared_fabric -- \
+            --ignored tests::pool::namespaces::nats:: | tee "$dir/pool"
+          grep -F '::accounts_follow_acquisitions ... ok' "$dir/pool"
+          grep -F 'broker_failure_blocks_activation_and_reuse ... ok' "$dir/pool"
+          if [[ "$K8S_OPENAPI_ENABLED_VERSION" == 1.37 ]]; then
+            grep -F 'controller_only_accounts_follow_acquisitions ... ok' "$dir/pool"
+          fi
 
   proto:
     name: Protocol generation without protoc

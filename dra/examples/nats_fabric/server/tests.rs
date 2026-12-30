@@ -15,10 +15,25 @@ async fn denied(key: &KeyPair, url: &str, ca: &Utf8Path) {
     );
 }
 
+async fn isolated_delivery(
+    sender: &async_nats::Client,
+    receiver: &async_nats::Client,
+    peer: &async_nats::Client,
+    payload: &'static str,
+) -> async_nats::Subscriber {
+    let mut sub = receiver.subscribe("fabric.ping").await.unwrap();
+    receiver.flush().await.unwrap();
+    let error = peer.request("fabric.ping", default()).await.unwrap_err();
+    assert_eq!(error.kind(), async_nats::RequestErrorKind::NoResponders);
+    sender.publish("fabric.ping", payload.into()).await.unwrap();
+    assert_eq!(sub.next().await.unwrap().payload, payload);
+    sub
+}
+
 #[tokio::test]
 #[ignore = "requires nats-server v2.15.4, openssl and loopback sockets"]
 async fn reload_and_revoke() {
-    time::timeout(Duration::from_secs(40), exercise())
+    time::timeout(Duration::from_secs(40), Box::pin(exercise()))
         .await
         .unwrap();
 }
@@ -77,8 +92,9 @@ async fn exercise() {
     assert!(!String::from_utf8_lossy(&response).contains("PONG"));
     drop(plain);
 
-    let first = "fabric-uid-1";
-    let second = "fabric-peer-1";
+    let first = "fabric-slot-0-claim-store-1";
+    let replacement = "fabric-slot-0-claim-store-2";
+    let second = "fabric-slot-1-peer-other-1";
     let mut accounts = Accounts::from([(first.into(), default()), (second.into(), default())]);
     broker.apply(accounts.clone(), false).await.unwrap();
     let [a, b, c] = [(); 3].map(|()| KeyPair::new_user());
@@ -99,12 +115,7 @@ async fn exercise() {
     let right = connect(&b).await;
     let peer = connect(&c).await;
     let ids = [right.server_info().client_id, peer.server_info().client_id];
-    let mut sub = right.subscribe("fabric.ping").await.unwrap();
-    right.flush().await.unwrap();
-    let error = peer.request("fabric.ping", default()).await.unwrap_err();
-    assert_eq!(error.kind(), async_nats::RequestErrorKind::NoResponders);
-    left.publish("fabric.ping", "unique".into()).await.unwrap();
-    assert_eq!(sub.next().await.unwrap().payload, "unique");
+    let mut sub = isolated_delivery(&left, &right, &peer, "first").await;
     let extra = KeyPair::new_user();
     accounts.get_mut(first).unwrap().insert(extra.public_key());
     broker.apply(accounts.clone(), false).await.unwrap();
@@ -130,10 +141,31 @@ async fn exercise() {
     );
     accounts.remove(first);
     broker.apply(accounts.clone(), false).await.unwrap();
-    accounts.insert("fabric-uid-2".into(), default());
-    broker.apply(accounts, false).await.unwrap();
-    denied(&a, &url, &ca).await;
+    // Keep the old client alive. Its subscription must end before reuse.
+    assert!(sub.next().await.is_none());
     denied(&b, &url, &ca).await;
+
+    // Reacquire the same slot and UID with a new epoch and fresh member keys.
+    let [d, e] = [(); 2].map(|()| KeyPair::new_user());
+    accounts.insert(replacement.into(), default());
+    broker.apply(accounts.clone(), false).await.unwrap();
+    denied(&d, &url, &ca).await;
+    accounts.insert(
+        replacement.into(),
+        BTreeSet::from([d.public_key(), e.public_key()]),
+    );
+    broker.apply(accounts.clone(), false).await.unwrap();
+    let new_left = connect(&d).await;
+    let new_right = connect(&e).await;
+    let mut new_sub = isolated_delivery(&new_left, &new_right, &peer, "replacement").await;
+    for retired in [&a, &b, &extra] {
+        denied(retired, &url, &ca).await;
+    }
+    accounts.remove(replacement);
+    broker.apply(accounts, false).await.unwrap();
+    assert!(new_sub.next().await.is_none());
+    denied(&d, &url, &ca).await;
+    denied(&e, &url, &ca).await;
     peer.flush().await.unwrap();
     assert_eq!(ids[1], peer.server_info().client_id);
 

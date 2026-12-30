@@ -14,6 +14,13 @@ the contract locally with that binary and OpenSSL on PATH, from the repo root ru
 K8S_OPENAPI_ENABLED_VERSION=1.37 cargo test --locked -p k8s-device-plugin-dra --example nats_fabric -- --ignored server::
 ```
 
+CI runs this loopback test with both the 1.36 and 1.37 schemas. It sends
+traffic before and after a simulated same-UID allocation change using a real
+TLS broker. The old subscription must close before reuse. Fresh keys can
+exchange messages on the same subject while retired keys remain denied.
+A separate account keeps its connection and cannot reach either subscriber.
+The test supplies the account changes directly, without a Kubernetes cluster.
+
 The supervisor writes the whole config atomically, signals its own child
 and proves a fresh private control NKey works over TLS. It checks the same
 server ID on the probe, account list and complete authenticated connection
