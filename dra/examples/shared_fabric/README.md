@@ -46,13 +46,21 @@ and the Kubernetes release binaries (Linux) or vendored source (macOS).
 The [test](tests/apiserver.rs) uses a temporary kubeconfig and privileged
 credentials scoped to the loopback server. It leaves your kubeconfig untouched.
 
-In both required and controller-only modes, the scheduler allocates a
-published device to a shared claim and reserves it for the first Pod. The
-test verifies that binding waits for fabric readiness through a stale claim
-revision and recovery. Two Pods then bind to different simulated Nodes using
-the same allocation. Deleting the first Pod preserves the other reservation.
-After the last Pod is deleted, the resource claim controller releases the
-allocation and the test verifies marker cleanup and guarded slice withdrawal.
+In both required and controller-only modes, the scheduler binds two Pods
+to different simulated Nodes using one shared allocation. The fixture marks
+one Pod Failed and the other Succeeded, leaving both in the API. The
+resource claim controller must remove each reservation and release the
+allocation after the last consumer finishes.
+
+The fixture then submits two replacement Pods against the same claim UID.
+Binding waits for fabric readiness through a stale claim revision and
+recovery with a fresh epoch. Deleting the first replacement preserves the
+other reservation. After the last deletion the test checks deallocation,
+marker cleanup and guarded slice withdrawal. A watch replays every claim
+revision from creation through deletion to catch even a brief return of a
+[terminal Pod's reservation](../../../docs/validation/1r51/README.md).
+The test supplies Pod status and creates replacements directly. The linked
+live test also exercises Job retries and real kubelets.
 
 The mock kubelet client calls the example plugin over private Unix sockets.
 Two temporary worker directories hold separate metadata and CDI files. The

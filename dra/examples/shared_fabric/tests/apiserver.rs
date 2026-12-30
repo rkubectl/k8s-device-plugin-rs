@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::Child;
 use std::process::Command;
 
+use futures::TryStreamExt as _;
 use k8s_openapi::apimachinery::pkg::api::resource as apiresource;
 use kube::api;
 use tokio::net;
@@ -271,6 +272,7 @@ async fn submit(
         },
         spec: Some(corev1::PodSpec {
             automount_service_account_token: Some(false),
+            restart_policy: Some("Never".into()),
             resource_claims: Some(vec![corev1::PodResourceClaim {
                 name: "fabric".into(),
                 resource_claim_name: Some("shared".into()),
@@ -387,6 +389,133 @@ async fn bound_node(
     }
 }
 
+async fn activate(
+    client: &kube::Client,
+    fabric: &FabricSlot,
+    pod: &resourcev1::ResourceClaimConsumerReference,
+) -> Result<String> {
+    // Reserve, record Pending and activate. Binding still needs the Ready report.
+    for _ in 0..3 {
+        reconcile(client, fabric).await?;
+    }
+    assert_binding_pending(client, pod).await?;
+    reconcile(client, fabric).await?;
+    bound_node(client, pod).await
+}
+
+async fn finish(
+    client: &kube::Client,
+    pod: &resourcev1::ResourceClaimConsumerReference,
+    phase: &str,
+) -> Result<()> {
+    // Simulate only the kubelet's terminal status update. Leave the Pod bound.
+    let pods = client.pods(NAMESPACE);
+    let mut current = pods.get(&pod.name).await?;
+    assert_eq!(current.metadata().uid.as_ref(), Some(&pod.uid));
+    current.status.get_or_insert_default().phase = Some(phase.into());
+    pods.replace_status(&pod.name, &default(), &current).await?;
+    Ok(())
+}
+
+struct RetainedAttempt {
+    failed: resourcev1::ResourceClaimConsumerReference,
+    succeeded: resourcev1::ResourceClaimConsumerReference,
+    epoch: String,
+}
+
+async fn retained_attempt(client: &kube::Client, fabric: &FabricSlot) -> Result<RetainedAttempt> {
+    let failed = submit(client, "first-a").await?;
+    let allocated = reservations(client, &[&failed]).await?;
+    let first_node = activate(client, fabric, &failed).await?;
+    let succeeded = submit(client, "first-b").await?;
+    assert_ne!(first_node, bound_node(client, &succeeded).await?);
+    let shared = reservations(client, &[&failed, &succeeded]).await?;
+    let active = Backend::read(client, SINGLE, fabric).await?;
+    assert_eq!(shared.allocation(), allocated.allocation());
+    assert!(fabric.ready(&shared, &active)?);
+
+    finish(client, &failed, "Failed").await?;
+    let remaining = reservations(client, &[&succeeded]).await?;
+    assert_eq!(remaining.allocation(), shared.allocation());
+    assert!(fabric.ready(&remaining, &active)?);
+    finish(client, &succeeded, "Succeeded").await?;
+    let released = reservations(client, &[]).await?;
+    assert!(released.device_statuses().is_none_or(<[_]>::is_empty));
+    reconcile(client, fabric).await?;
+    assert_eq!(
+        Backend::read(client, SINGLE, fabric).await?.state(),
+        &State::Idle
+    );
+    Ok(RetainedAttempt {
+        failed,
+        succeeded,
+        epoch: active.epoch().into(),
+    })
+}
+
+// Polling can miss a terminal UID that reappears for just one revision
+// (Kubernetes #141276). Replay from creation through the exact deletion.
+async fn assert_reservation_history(
+    client: &kube::Client,
+    created: &resourcev1::ResourceClaim,
+    retained: &RetainedAttempt,
+    a: &resourcev1::ResourceClaimConsumerReference,
+    b: &resourcev1::ResourceClaimConsumerReference,
+) -> Result<()> {
+    let claims = client.resource_claims(NAMESPACE);
+    let params = api::WatchParams::default()
+        .fields("metadata.name=shared")
+        .disable_bookmarks()
+        .timeout(10);
+    let events = claims
+        .watch(&params, &created.resource_version().unwrap())
+        .await?;
+    let mut events = std::pin::pin!(events);
+    let mut history = vec![BTreeSet::new()];
+    loop {
+        let event = events
+            .try_next()
+            .await?
+            .expect("claim watch ended before deletion");
+        let claim = match event {
+            api::WatchEvent::Modified(claim) => claim,
+            api::WatchEvent::Deleted(claim) => {
+                assert_eq!(claim.uid(), created.uid());
+                break;
+            }
+            other => panic!("unexpected claim event {other:?}"),
+        };
+        assert_eq!(claim.uid(), created.uid());
+        let uids = claim
+            .status
+            .and_then(|s| s.reserved_for)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| r.uid)
+            .collect::<BTreeSet<_>>();
+        if history.last() != Some(&uids) {
+            history.push(uids);
+        }
+    }
+    let failed = &retained.failed.uid;
+    let succeeded = &retained.succeeded.uid;
+    assert_eq!(
+        history,
+        [
+            BTreeSet::new(),
+            BTreeSet::from([failed.clone()]),
+            BTreeSet::from([failed.clone(), succeeded.clone()]),
+            BTreeSet::from([succeeded.clone()]),
+            BTreeSet::new(),
+            BTreeSet::from([a.uid.clone()]),
+            BTreeSet::from([a.uid.clone(), b.uid.clone()]),
+            BTreeSet::from([b.uid.clone()]),
+            BTreeSet::new(),
+        ]
+    );
+    Ok(())
+}
+
 async fn lifecycle(client: &kube::Client, mode: NodeOperations) -> Result<()> {
     let fabric = fabric(mode)?;
     let publisher = fabric.publisher(client.clone(), WRITER, island())?;
@@ -417,6 +546,7 @@ async fn lifecycle(client: &kube::Client, mode: NodeOperations) -> Result<()> {
     set_fabric_request(&mut claim);
     let created = claims.create(&default(), &claim).await?;
     assert!(created.allocation().is_none());
+    let retained = retained_attempt(client, &fabric).await?;
     let a = submit(client, "participant-a").await?;
     let mut allocated = reservations(client, &[&a]).await?;
     assert_eq!(allocated.uid(), created.uid());
@@ -451,14 +581,9 @@ async fn lifecycle(client: &kube::Client, mode: NodeOperations) -> Result<()> {
         &State::Idle
     );
 
-    // Reserve, record Pending and activate. Binding still needs the Ready report.
-    for _ in 0..3 {
-        reconcile(client, &fabric).await?;
-    }
-    assert_binding_pending(client, &a).await?;
-    reconcile(client, &fabric).await?;
+    let first_node = activate(client, &fabric, &a).await?;
     let active = Backend::read(client, SINGLE, &fabric).await?;
-    let first_node = bound_node(client, &a).await?;
+    assert_ne!(active.epoch(), retained.epoch);
     let b = submit(client, "participant-b").await?;
     let second_node = bound_node(client, &b).await?;
     assert_ne!(first_node, second_node);
@@ -540,6 +665,16 @@ async fn lifecycle(client: &kube::Client, mode: NodeOperations) -> Result<()> {
         &State::Idle
     );
     claims.delete("shared", &default()).await?;
+    assert_reservation_history(client, &created, &retained, &a, &b).await?;
+    for (pod, phase) in [
+        (retained.failed, "Failed"),
+        (retained.succeeded, "Succeeded"),
+    ] {
+        let current = pods.get(&pod.name).await?;
+        assert_eq!(current.metadata().uid.as_ref(), Some(&pod.uid));
+        assert_eq!(current.status.unwrap().phase.as_deref(), Some(phase));
+        pods.delete(&pod.name, &delete).await?;
+    }
     if let Some(second) = second {
         // Cleanup after claim deletion must be local and safe to retry.
         assert_attached(second.root.path(), &uid);
