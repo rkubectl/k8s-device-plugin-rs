@@ -17,6 +17,8 @@ use k8s_device_plugin_test::dra_plugin::MockDraPluginClient;
 
 use super::*;
 
+mod restart;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 struct Server(Child);
@@ -67,6 +69,9 @@ async fn kubernetes_1_38() -> Result<()> {
     let assets = fs::canonicalize(env::var("KUBEBUILDER_ASSETS")?)?;
     let dir = private_dir()?;
     let path = dir.path();
+    // Cargo can replace the example at the same path when another schema
+    // builds. Run all controller passes from this invocation's private copy.
+    fs::copy(env::current_exe()?, path.join(restart::EXECUTABLE))?;
     let mut random = [0; 16];
     getrandom::fill(&mut random).unwrap();
     let token = format!("{:032x}", u128::from_ne_bytes(random));
@@ -142,7 +147,7 @@ async fn kubernetes_1_38() -> Result<()> {
     })
     .await??;
     assert_eq!(client.apiserver_version().await?.git_version, "v1.38.0");
-    // Both clients resolve the CA and token relative to this private file.
+    // All child processes resolve the CA and token relative to this private file.
     fs::write(
         path.join("fixture.conf"),
         format!(
@@ -174,7 +179,7 @@ current-context: local
     )?;
     let mut scheduler = Server::component(&assets, path, "kube-scheduler", &[])?;
     tokio::select! {
-        result = time::timeout(Duration::from_secs(120), exercise(&client)) => result?,
+        result = time::timeout(Duration::from_secs(120), exercise(&client, path)) => result?,
         result = async {
             loop {
                 time::sleep(Duration::from_millis(250)).await;
@@ -185,7 +190,7 @@ current-context: local
     }
 }
 
-async fn exercise(client: &kube::Client) -> Result<()> {
+async fn exercise(client: &kube::Client, dir: &Utf8Path) -> Result<()> {
     for name in [backend::SYSTEM, NAMESPACE] {
         let mut namespace = corev1::Namespace::default();
         namespace.metadata_mut().name = Some(name.into());
@@ -256,7 +261,7 @@ async fn exercise(client: &kube::Client) -> Result<()> {
         .await?;
 
     for mode in [NodeOperations::Required, NodeOperations::SkipAll] {
-        lifecycle(client, mode).await?;
+        lifecycle(client, mode, dir).await?;
     }
     Ok(())
 }
@@ -571,18 +576,15 @@ struct RetainedAttempt {
     epoch: String,
 }
 
-async fn retained_attempt(client: &kube::Client, fabric: &FabricSlot) -> Result<RetainedAttempt> {
+async fn retained_attempt(
+    client: &kube::Client,
+    fabric: &FabricSlot,
+    controller: restart::Controller<'_>,
+) -> Result<RetainedAttempt> {
     let failed = submit(client, "first-a").await?;
     let allocated = reservations(client, &[&failed]).await?;
-    mark_pending(client, fabric, &failed).await?;
-    let epoch = conflict_at_activation(client, fabric).await?;
-    Worker::new(client)?
-        .reject_prepare(
-            &allocated.uid().unwrap(),
-            "device unavailable: no ready fabric",
-        )
-        .await?;
-    let first_node = activate(client, fabric, &failed).await?;
+    let epoch = Box::pin(controller.acquire(client, fabric, &failed, &allocated)).await?;
+    let first_node = bound_node(client, &failed).await?;
     let succeeded = submit(client, "first-b").await?;
     assert_ne!(first_node, bound_node(client, &succeeded).await?);
     let shared = reservations(client, &[&failed, &succeeded]).await?;
@@ -675,7 +677,7 @@ async fn assert_reservation_history(
     Ok(())
 }
 
-async fn lifecycle(client: &kube::Client, mode: NodeOperations) -> Result<()> {
+async fn lifecycle(client: &kube::Client, mode: NodeOperations, dir: &Utf8Path) -> Result<()> {
     let fabric = fabric(mode)?;
     let publisher = fabric.publisher(client.clone(), WRITER, island())?;
     publisher.publish_once().await?;
@@ -707,7 +709,7 @@ async fn lifecycle(client: &kube::Client, mode: NodeOperations) -> Result<()> {
         claims.create(&default(), &claim).await?
     };
     assert!(created.allocation().is_none());
-    let retained = retained_attempt(client, &fabric).await?;
+    let retained = retained_attempt(client, &fabric, restart::Controller { dir, mode }).await?;
     let a = submit(client, "participant-a").await?;
     reservations(client, &[&a]).await?;
     let rejected = reject_provisioning(client, &fabric, &a).await?;

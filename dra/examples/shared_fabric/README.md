@@ -64,6 +64,17 @@ controller-only modes.
    retries the same Pod and claim UID. The controller retires the failed
    epoch, rejects a stale claim revision and reports Ready on a fresh epoch.
 
+During the first allocation, the [restart test](tests/apiserver/restart.rs)
+runs each controller pass in a fresh process. Each process reads the private
+kubeconfig, verifies the backend, publishes inventory, reconciles the pool
+once and exits without running destructors. The parent checks the stored
+state after reservation, the Pending report, activation and the Ready report.
+The same owner and epoch must survive every restart. After activation the
+Pod must stay unbound and prepare must still fail until Ready. A fifth pass
+must leave the backend and claim revisions unchanged. These exits occur
+between completed operations. They do not simulate power loss during a
+hardware write.
+
 A second replacement joins the recovered allocation. Deleting the first
 preserves the other reservation. After the last deletion the test checks
 deallocation, marker cleanup and guarded slice withdrawal. A watch replays
