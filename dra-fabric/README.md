@@ -132,13 +132,12 @@ without cluster credentials from this checkout.
 K8S_OPENAPI_ENABLED_VERSION=1.37 cargo run --locked -p k8s-device-plugin-dra-fabric --features conformance --example conformance
 ```
 
-To test a driver against this checkout, use the same source for its normal
-and test dependencies. Adjust the path to the checkout and select the
-Kubernetes schema in the application.
+Starting with 0.11.3, enable the suite in your driver's test dependencies.
+Keep the Kubernetes schema selection in the application.
 
 ```toml
 [dev-dependencies]
-k8s-device-plugin-dra-fabric = { path = "../k8s-device-plugin-rs/dra-fabric", features = ["conformance"] }
+k8s-device-plugin-dra-fabric = { version = "0.11.3", features = ["conformance"] }
 ```
 
 Adapt `Device::run` in the example to call `conformance::check` with two
