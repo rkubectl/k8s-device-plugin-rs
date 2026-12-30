@@ -29,6 +29,7 @@ use k8s_device_plugin_dra_core::PoolName;
 use k8s_device_plugin_dra_core::ResourcePool;
 use k8s_quantity::Quantity;
 
+pub use device_status::ClaimDeviceConditionError;
 pub use device_status::ClaimDeviceStatus;
 pub use device_status::ClaimDeviceStatusError;
 pub use device_status::ClaimDeviceStatusKey;

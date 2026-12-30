@@ -141,7 +141,8 @@ let slot: &FabricSlot = pool.slot("a").unwrap();
 assert!(slot.permits("fabric-second"));'
                 ;;
             controller)
-                dependency="k8s-device-plugin-dra-controller = { path = $controller_path }"
+                dependency="k8s-device-plugin-dra-controller = { path = $controller_path }
+k8s-device-plugin-dra-core = { path = $dra_core_path }"
                 source='let _ = std::mem::size_of::<k8s_device_plugin_dra_controller::ResourceSlicePublisher>();'
                 ;;
             runtime)
@@ -155,15 +156,35 @@ k8s-device-plugin-dra-core = { path = $dra_core_path }"
                 ;;
         esac
         case "$mode" in
-            runtime) runtime_crate=k8s_device_plugin_dra; claim_crate=k8s_device_plugin_dra_core ;;
-            facade-dra) runtime_crate=k8s_device_plugin; claim_crate=k8s_device_plugin ;;
-            core|controller|fabric) runtime_crate= ;;
+            controller) publisher_crate=k8s_device_plugin_dra_controller; claim_crate=k8s_device_plugin_dra_core ;;
+            runtime) publisher_crate=k8s_device_plugin_dra; claim_crate=k8s_device_plugin_dra_core ;;
+            facade-dra) publisher_crate=k8s_device_plugin; claim_crate=k8s_device_plugin ;;
+            core|fabric) publisher_crate= ;;
         esac
-        if [ -n "$runtime_crate" ]; then
-            source="$source async fn remove(p: &$runtime_crate::ClaimDeviceStatusPublisher, c: &$claim_crate::ClaimRef, k: $runtime_crate::ClaimDeviceStatusKey) -> Result<$runtime_crate::ClaimDeviceStatusPublishOutcome, $runtime_crate::ClaimDeviceStatusError> { p.remove(c, [k]).await } let _ = remove;"
+        if [ -n "$publisher_crate" ]; then
             source="$source
-fn request_reconcile(plugin: &$runtime_crate::DraPlugin) {
-    let trigger: $runtime_crate::ResourceSlicePublishTrigger = plugin.publish_trigger();
+async fn report_conditions(
+    publisher: &$publisher_crate::ClaimDeviceStatusPublisher,
+    claim: &$claim_crate::ClaimRef,
+    key: &$publisher_crate::ClaimDeviceStatusKey,
+    condition: k8s_openapi::apimachinery::pkg::apis::meta::v1::Condition,
+) -> Result<$publisher_crate::ClaimDeviceStatusPublishOutcome, $publisher_crate::ClaimDeviceConditionError> {
+    publisher.publish_conditions(claim, key, &[condition], &[\"example.com/Failed\"]).await
+}
+let _ = report_conditions;
+async fn remove(
+    p: &$publisher_crate::ClaimDeviceStatusPublisher,
+    c: &$claim_crate::ClaimRef,
+    k: $publisher_crate::ClaimDeviceStatusKey,
+) -> Result<$publisher_crate::ClaimDeviceStatusPublishOutcome, $publisher_crate::ClaimDeviceStatusError> {
+    p.remove(c, [k]).await
+}
+let _ = remove;"
+        fi
+        if [ "$mode" = runtime ] || [ "$mode" = facade-dra ]; then
+            source="$source
+fn request_reconcile(plugin: &$publisher_crate::DraPlugin) {
+    let trigger: $publisher_crate::ResourceSlicePublishTrigger = plugin.publish_trigger();
     trigger.request_reconcile();
 }
 let _ = request_reconcile;"

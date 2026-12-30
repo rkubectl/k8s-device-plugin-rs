@@ -2,9 +2,9 @@
 
 ## 1. Condition ownership · 8te9.1 · #14
 
-- [ ] 1.1 Add a by-type edit operation to the existing publisher. Test insert, replace, removal, absent types, no-op convergence, duplicate or overlapping edits, preserved fields and the merged eight-condition limit.
-- [ ] 1.2 Test competing controller and node writes through a 409, changed UID, lost allocation, overflow on retry and exhausted conflicts. Verify existing replacement and clear semantics.
-- [ ] 1.3 Document disjoint type ownership and show a compiling two-writer example. Run the controller tests and example on 1.36 and 1.37.
+- [x] 1.1 Add a by-type edit operation to the existing publisher. Test insert, replace, removal, absent types, no-op convergence, duplicate or overlapping edits, preserved fields and the merged eight-condition limit.
+- [x] 1.2 Test competing controller and node writes through a 409, changed UID, lost allocation, overflow on retry and exhausted conflicts. Verify existing replacement and clear semantics.
+- [x] 1.3 Document disjoint type ownership and show a compiling two-writer example. Run the controller tests and example on 1.36 and 1.37.
 
 ## 2. Candidate discovery · 8te9.2 · #12
 

@@ -98,6 +98,8 @@ pub use k8s_device_plugin_lib::StaticDevicePlugin;
 #[cfg(feature = "dra")]
 pub use k8s_device_plugin_dra as dra;
 #[cfg(feature = "dra")]
+pub use k8s_device_plugin_dra::ClaimDeviceConditionError;
+#[cfg(feature = "dra")]
 pub use k8s_device_plugin_dra::ClaimDeviceStatus;
 #[cfg(feature = "dra")]
 pub use k8s_device_plugin_dra::ClaimDeviceStatusError;

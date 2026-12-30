@@ -299,8 +299,11 @@ container runtimes cache CDI specs and won't reliably reload a reused ID.
   Removal does not require a current allocation, permitting stale-status cleanup.
   Complete `publish` entries clear unspecified fields; `publish_fields` retains
   unspecified fields and can clear conditions with an explicit empty list.
-  The backend may call it from preparation or a separate monitor; it is neither
-  inferred from `ResourcePool` nor coupled to resource-health streaming. On
+  `publish_conditions` lets cooperating writers set or remove disjoint condition
+  types on one allocated device. It remerges those types after each conflict
+  and checks the final eight-condition limit before writing.
+  The backend may call the publisher from preparation or a separate monitor.
+  Publication is independent of `ResourcePool` and resource-health streaming. On
   Kubernetes v1.36 it relies on the default-on beta
   `DRAResourceClaimDeviceStatus` gate and node-aware synthetic authorization;
   it is GA in v1.37.

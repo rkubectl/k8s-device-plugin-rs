@@ -59,7 +59,17 @@ needs one coordinated owner; the conditions value is a complete list. An
 explicit empty condition list clears it. `publish()` retains complete-entry
 replacement behavior for backends that own the whole device-status record.
 
-Both operations validate claim UID and the exact allocated driver/pool/device/
+When both writers need conditions, use
+[`publish_conditions()`](../dra-controller/README.md#sharing-device-conditions).
+Assign the binding and failure types to the controller and separate link
+and readiness types to the node. Pass the exact device key, complete
+conditions to upsert and an explicit list of types to remove. Updates
+preserve other types and both data fields, even after a conflict. Duplicate
+types, overlapping edits and a merged list longer than eight fail without
+writing. Removing a missing type does nothing. Condition removal requires
+a live allocation, unlike withdrawal of a complete entry with `remove()`.
+
+All publication methods validate claim UID and the exact allocated driver/pool/device/
 share key. They use a resourceVersion precondition and recheck UID/allocation
 on conflicts. Field-preserving publication remerges current fields after a
 conflict, so a node's newer data survives a controller retry. Other drivers'

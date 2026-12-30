@@ -13,12 +13,21 @@ use super::*;
 const FIELD_MANAGER: &str = "k8s-device-plugin-rs";
 const MAX_PATCH_ATTEMPTS: usize = 3;
 const MAX_DATA_BYTES: usize = 10 * 1024;
+const MAX_CONDITIONS: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ClaimDeviceStatusKey {
     pub pool_name: PoolName,
     pub device_name: DeviceName,
     pub share_id: Option<String>,
+}
+
+impl ClaimDeviceStatusKey {
+    fn matches(&self, status: &resourcev1::AllocatedDeviceStatus) -> bool {
+        self.pool_name.as_str() == status.pool
+            && self.device_name.as_str() == status.device
+            && self.share_id == status.share_id
+    }
 }
 
 impl fmt::Display for ClaimDeviceStatusKey {
@@ -79,7 +88,7 @@ impl ClaimDeviceStatus {
         if self
             .conditions
             .as_ref()
-            .is_some_and(|conditions| conditions.len() > 8)
+            .is_some_and(|conditions| conditions.len() > MAX_CONDITIONS)
         {
             return Err(ClaimDeviceStatusError::TooManyConditions(key));
         }
@@ -164,6 +173,28 @@ pub enum ClaimDeviceStatusError {
     },
     #[error("Kubernetes API error while publishing ResourceClaim device status: {0}")]
     Kubernetes(#[source] kube::Error),
+}
+
+/// Failure to edit individual conditions on an allocated device.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ClaimDeviceConditionError {
+    #[error("condition type {0:?} occurs more than once in the edit or stored conditions")]
+    DuplicateType(String),
+    #[error(transparent)]
+    Status(#[from] ClaimDeviceStatusError),
+}
+
+fn check_condition_types<'a>(
+    types: impl IntoIterator<Item = &'a str>,
+) -> Result<(), ClaimDeviceConditionError> {
+    let mut seen = BTreeSet::new();
+    for name in types {
+        if !seen.insert(name) {
+            return Err(ClaimDeviceConditionError::DuplicateType(name.into()));
+        }
+    }
+    Ok(())
 }
 
 /// Publishes the local driver's status for devices already allocated to a
@@ -279,6 +310,84 @@ impl ClaimDeviceStatusPublisher {
         self.publish_inner(claim, statuses, true).await
     }
 
+    /// Updates conditions by type on one currently allocated device.
+    ///
+    /// Each upsert replaces the entire condition of that type in place. New
+    /// types are appended in input order. Removing a missing type is harmless.
+    /// Other conditions, data and network data survive every conflict retry.
+    /// Coordinate writers so that each type has a single owner.
+    ///
+    /// # Errors
+    /// Rejects duplicate types in the stored list or across both input lists,
+    /// and more than eight conditions after merging. The same claim UID,
+    /// allocation and conditional patch checks as [`Self::publish`] apply,
+    /// including when removing conditions. Empty input skips the API call.
+    pub async fn publish_conditions(
+        &self,
+        claim: &ClaimRef,
+        key: &ClaimDeviceStatusKey,
+        upsert: &[metav1::Condition],
+        remove: &[&str],
+    ) -> Result<ClaimDeviceStatusPublishOutcome, ClaimDeviceConditionError> {
+        if upsert.is_empty() && remove.is_empty() {
+            return Ok(ClaimDeviceStatusPublishOutcome::Unchanged);
+        }
+        if upsert.len() > MAX_CONDITIONS {
+            return Err(ClaimDeviceStatusError::TooManyConditions(key.clone()).into());
+        }
+        check_condition_types(
+            upsert
+                .iter()
+                .map(|c| c.type_.as_str())
+                .chain(remove.iter().copied()),
+        )?;
+        self.update_claim(claim, |resource_claim| {
+            self.validate_allocations(claim, resource_claim, [key])?;
+            let devices = resource_claim.device_statuses().unwrap_or_default();
+            let mut targets = devices.iter().enumerate().filter(|(_, status)| {
+                status.driver == self.driver_name.as_str() && key.matches(status)
+            });
+            let target = targets.next();
+            if targets.next().is_some() {
+                return Err(ClaimDeviceStatusError::DuplicateDeviceStatus(key.clone()).into());
+            }
+            let current = target
+                .and_then(|(_, status)| status.conditions.as_deref())
+                .unwrap_or_default();
+            check_condition_types(current.iter().map(|c| c.type_.as_str()))?;
+            let mut merged = current.to_vec();
+            merged.retain(|c| !remove.contains(&c.type_.as_str()));
+            for condition in upsert {
+                if let Some(old) = merged.iter_mut().find(|c| c.type_ == condition.type_) {
+                    old.clone_from(condition);
+                } else {
+                    merged.push(condition.clone());
+                }
+            }
+            if merged.len() > MAX_CONDITIONS {
+                return Err(ClaimDeviceStatusError::TooManyConditions(key.clone()).into());
+            }
+            if merged == current {
+                return Ok(None);
+            }
+            let mut updated = devices.to_vec();
+            if let Some((index, _)) = target {
+                updated[index].conditions = Some(merged);
+            } else {
+                updated.push(resourcev1::AllocatedDeviceStatus {
+                    driver: self.driver_name.to_string(),
+                    pool: key.pool_name.to_string(),
+                    device: key.device_name.to_string(),
+                    share_id: key.share_id.clone(),
+                    conditions: Some(merged),
+                    ..default()
+                });
+            }
+            Ok(Some(updated))
+        })
+        .await
+    }
+
     /// Removes this driver's entries for the exact pool/device/share keys.
     ///
     /// Other drivers and unnamed entries are preserved. Duplicate and absent
@@ -305,11 +414,7 @@ impl ClaimDeviceStatusPublisher {
             let previous_len = devices.len();
             devices.retain(|status| {
                 status.driver != self.driver_name.as_str()
-                    || !keys.iter().any(|key| {
-                        key.pool_name.as_str() == status.pool
-                            && key.device_name.as_str() == status.device
-                            && key.share_id == status.share_id
-                    })
+                    || !keys.iter().any(|key| key.matches(status))
             });
             Ok((devices.len() != previous_len).then_some(devices))
         })
@@ -335,7 +440,7 @@ impl ClaimDeviceStatusPublisher {
         }
 
         self.update_claim(claim, |resource_claim| {
-            self.validate_allocations(claim, resource_claim, &desired)?;
+            self.validate_allocations(claim, resource_claim, desired.keys())?;
             let desired = if preserve_unspecified_fields {
                 std::borrow::Cow::Owned(self.merge_existing_fields(resource_claim, &desired))
             } else {
@@ -366,16 +471,13 @@ impl ClaimDeviceStatusPublisher {
         .await
     }
 
-    async fn update_claim(
+    async fn update_claim<E: From<ClaimDeviceStatusError>>(
         &self,
         claim: &ClaimRef,
         update: impl Fn(
             &resourcev1::ResourceClaim,
-        ) -> Result<
-            Option<Vec<resourcev1::AllocatedDeviceStatus>>,
-            ClaimDeviceStatusError,
-        >,
-    ) -> Result<ClaimDeviceStatusPublishOutcome, ClaimDeviceStatusError> {
+        ) -> Result<Option<Vec<resourcev1::AllocatedDeviceStatus>>, E>,
+    ) -> Result<ClaimDeviceStatusPublishOutcome, E> {
         let api = self.client.resource_claims(claim);
         let mut attempt = 0;
         loop {
@@ -392,7 +494,8 @@ impl ClaimDeviceStatusPublisher {
                     name: claim.name.clone(),
                     expected_uid: claim.uid.clone(),
                     found_uid: found_uid.to_string(),
-                });
+                }
+                .into());
             }
             let Some(devices) = update(&resource_claim)? else {
                 return Ok(ClaimDeviceStatusPublishOutcome::Unchanged);
@@ -431,7 +534,7 @@ impl ClaimDeviceStatusPublisher {
                 Ok(_) => return Ok(ClaimDeviceStatusPublishOutcome::Updated),
                 Err(kube::Error::Api(error))
                     if error.code == 409 && attempt < MAX_PATCH_ATTEMPTS => {}
-                Err(error) => return Err(ClaimDeviceStatusError::Kubernetes(error)),
+                Err(error) => return Err(ClaimDeviceStatusError::Kubernetes(error).into()),
             }
         }
     }
@@ -495,11 +598,11 @@ impl ClaimDeviceStatusPublisher {
         Ok(desired)
     }
 
-    fn validate_allocations(
+    fn validate_allocations<'a>(
         &self,
         claim_ref: &ClaimRef,
         resource_claim: &resourcev1::ResourceClaim,
-        desired: &BTreeMap<ClaimDeviceStatusKey, resourcev1::AllocatedDeviceStatus>,
+        desired: impl IntoIterator<Item = &'a ClaimDeviceStatusKey>,
     ) -> Result<(), ClaimDeviceStatusError> {
         let allocated = resource_claim
             .allocation_results()
@@ -529,7 +632,7 @@ impl ClaimDeviceStatusPublisher {
             });
         }
 
-        for key in desired.keys() {
+        for key in desired {
             if !allocated.contains(key) {
                 return Err(ClaimDeviceStatusError::DeviceNotAllocated {
                     namespace: claim_ref.namespace.clone(),
@@ -589,6 +692,8 @@ mod tests {
     use k8s_device_plugin_test::kube_mock::resource_claim;
 
     use super::*;
+
+    mod conditions;
 
     const DRIVER: &str = "dra.example.com";
 

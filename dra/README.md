@@ -425,6 +425,13 @@ can clear conditions with `Some(vec![])`; it cannot independently clear data
 or network data. Use a complete `publish` entry to clear those fields. JSON
 null is not a separate field-deletion operation.
 
+When writers own different condition types on one device, use
+`publish_conditions(&claim, &key, &[condition], &["example.com/Failed"])`
+to set a complete condition and remove a type in one patch. Each retry
+merges the edit into the latest list, preserving other types, data and
+network data. The eight-condition limit applies after merging. Assign
+each type to one writer and avoid whole-list updates on a shared entry.
+
 Treat authorization failures as configuration errors instead of retrying
 them. Publication and removal need three rules in the `resource.k8s.io`
 API group:

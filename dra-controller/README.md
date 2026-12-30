@@ -55,6 +55,51 @@ fn select(client: &kube::Client, namespace: String) {
 }
 ```
 
+## Sharing device conditions
+
+When two writers report on the same allocated NIC, agree on one owner per
+condition type. For example, the controller owns `fabric.example.com/Programmed`
+and `fabric.example.com/Failed`. The node plugin owns `Ready` and link status.
+Both use [`ClaimDeviceStatusPublisher::publish_conditions`] with the same
+driver and device key. Each call supplies complete conditions to set and
+type names to remove.
+
+```rust
+use k8s_openapi::apimachinery::pkg::apis::meta::v1 as metav1;
+
+use k8s_device_plugin_dra_controller::ClaimDeviceConditionError;
+use k8s_device_plugin_dra_controller::ClaimDeviceStatusKey;
+use k8s_device_plugin_dra_controller::ClaimDeviceStatusPublisher;
+use k8s_device_plugin_dra_core::ClaimRef;
+
+async fn report(
+    controller: &ClaimDeviceStatusPublisher,
+    node: &ClaimDeviceStatusPublisher,
+    claim: &ClaimRef,
+    nic: &ClaimDeviceStatusKey,
+    programmed: metav1::Condition,
+    ready: metav1::Condition,
+    link: metav1::Condition,
+) -> Result<(), ClaimDeviceConditionError> {
+    // The controller confirms programming before binding and clears a stale failure.
+    controller
+        .publish_conditions(claim, nic, &[programmed], &["fabric.example.com/Failed"])
+        .await?;
+    // The node reports after binding and can repeat this independently.
+    node.publish_conditions(claim, nic, &[ready, link], &[]).await?;
+    Ok(())
+}
+```
+
+The publisher reapplies the edit to fresh status after a conflict. It
+preserves other types, data and network data. The merged list may contain
+at most eight conditions. Repeating an identical edit skips the patch, so
+keep transition times stable until the condition status changes.
+
+Use `publish_fields` for an independently owned data field with conditions
+omitted. Supplying conditions to that method replaces the entire list.
+Use `publish` only when one writer owns the complete device entry.
+
 ## Optional kubelet operations
 
 Cluster publishers default to [`NodeOperations::Required`]. Opt in with

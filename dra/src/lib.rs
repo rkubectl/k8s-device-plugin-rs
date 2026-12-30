@@ -27,6 +27,7 @@ use tokio::net;
 use tokio::task;
 use tonic::transport;
 
+pub use k8s_device_plugin_dra_controller::ClaimDeviceConditionError;
 pub use k8s_device_plugin_dra_controller::ClaimDeviceStatus;
 pub use k8s_device_plugin_dra_controller::ClaimDeviceStatusError;
 pub use k8s_device_plugin_dra_controller::ClaimDeviceStatusKey;
