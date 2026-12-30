@@ -22,7 +22,12 @@ async fn isolated_delivery(
     payload: &'static str,
 ) -> async_nats::Subscriber {
     let mut sub = receiver.subscribe("fabric.ping").await.unwrap();
-    receiver.flush().await.unwrap();
+    // Confirm the subscription is live before probing from another connection.
+    receiver
+        .publish("fabric.ping", "ready".into())
+        .await
+        .unwrap();
+    assert_eq!(sub.next().await.unwrap().payload, "ready");
     let error = peer.request("fabric.ping", default()).await.unwrap_err();
     assert_eq!(error.kind(), async_nats::RequestErrorKind::NoResponders);
     sender.publish("fabric.ping", payload.into()).await.unwrap();

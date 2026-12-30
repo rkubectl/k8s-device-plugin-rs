@@ -368,7 +368,11 @@ impl Fixture {
 async fn exchange(clients: &[async_nats::Client; 2], other: &async_nats::Client) {
     let [sender, receiver] = clients;
     let mut messages = receiver.subscribe(SUBJECT).await.unwrap();
-    receiver.flush().await.unwrap();
+    // A local flush doesn't order commands across connections. Have the broker
+    // echo readiness and retire the subscription on ping before we swap accounts.
+    messages.unsubscribe_after(2).await.unwrap();
+    receiver.publish(SUBJECT, "ready".into()).await.unwrap();
+    assert_eq!(messages.next().await.unwrap().payload, "ready");
     let error = other.request(SUBJECT, "outside".into()).await.unwrap_err();
     assert_eq!(
         error.kind(),
@@ -384,8 +388,7 @@ async fn exchange(clients: &[async_nats::Client; 2], other: &async_nats::Client)
     };
     let (response, ()) = tokio::join!(sender.request(SUBJECT, "ping".into()), reply);
     assert_eq!(&response.unwrap().payload[..], b"pong");
-    messages.unsubscribe().await.unwrap();
-    receiver.flush().await.unwrap();
+    assert!(messages.next().await.is_none());
 }
 
 async fn exercise(operations: NodeOperations) {
