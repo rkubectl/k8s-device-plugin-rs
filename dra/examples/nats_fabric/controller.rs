@@ -7,10 +7,24 @@ use k8s_device_plugin_dra_fabric::Owner;
 
 use super::*;
 
-struct Snapshot<'a> {
+pub(super) struct Snapshot<'a> {
     record: Record<'a>,
     observation: &'a Observation,
 }
+
+impl<'a> Snapshot<'a> {
+    pub(super) fn new(record: Record<'a>, observation: &'a Observation) -> Self {
+        Self {
+            record,
+            observation,
+        }
+    }
+}
+
+// Distinguish outstanding work from a failed conditional write or lost reply.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(super) struct Awaiting(&'static str);
 
 #[async_trait]
 impl FabricSnapshot for Snapshot<'_> {
@@ -40,7 +54,7 @@ impl FabricSnapshot for Snapshot<'_> {
         {
             return self.record.backend.activate().await;
         }
-        Err(io::Error::other("awaiting empty account"))
+        Err(io::Error::other(Awaiting("awaiting empty account")))
     }
 
     async fn release(self) -> io::Result<()> {
@@ -55,7 +69,7 @@ impl FabricSnapshot for Snapshot<'_> {
         } else if self.observation.confirms(&self.record) {
             return self.record.close().await;
         }
-        Err(io::Error::other("awaiting account removal"))
+        Err(io::Error::other(Awaiting("awaiting account removal")))
     }
 }
 
@@ -70,10 +84,7 @@ pub(super) async fn reconcile(
         if !observation.matches(&record) {
             return Err(invalid());
         }
-        let snapshot = Snapshot {
-            record,
-            observation: &observation,
-        };
+        let snapshot = Snapshot::new(record, &observation);
         // A persisted removal takes precedence over a new holder or marker.
         if snapshot.state() != &State::Idle && snapshot.record.policy() == Some(&Policy::Revoke) {
             return snapshot.release().await;

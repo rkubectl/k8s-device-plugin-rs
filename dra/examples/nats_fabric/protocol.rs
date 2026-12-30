@@ -231,14 +231,18 @@ impl Observation {
                 .is_some_and(|r| r.operation == operation)
     }
 
-    pub async fn current(client: &kube::Client) -> io::Result<Self> {
+    async fn stored(client: &kube::Client) -> io::Result<Self> {
         let map = observation_map(client).await?;
         let raw = map
             .data
             .as_ref()
             .and_then(|d| d.get(RESULT))
             .ok_or_else(invalid)?;
-        let result = json::from_str::<Self>(raw).map_err(|_| invalid())?;
+        json::from_str(raw).map_err(|_| invalid())
+    }
+
+    pub async fn current(client: &kube::Client) -> io::Result<Self> {
+        let result = Self::stored(client).await?;
         let pod = client
             .pods(SYSTEM)
             .get(BROKER)
@@ -314,71 +318,121 @@ async fn observation_map(client: &kube::Client) -> io::Result<corev1::ConfigMap>
     Ok(map)
 }
 
+struct Supervisor {
+    applied: Observation,
+    uid: String,
+    server: server::Server,
+}
+
+impl Supervisor {
+    async fn start(
+        client: &kube::Client,
+        installation: &Installation,
+        pod: String,
+        tls: &Utf8Path,
+        listen: &'static str,
+    ) -> io::Result<Self> {
+        let records = Record::read(client, installation).await?;
+        let slots = records
+            .iter()
+            .map(|(device, r)| {
+                Ok((
+                    device.to_string(),
+                    r.backend.uid().ok_or_else(invalid)?.into(),
+                ))
+            })
+            .collect::<io::Result<_>>()?;
+        let instance = Instance {
+            pod,
+            process: nonce()?,
+        };
+        let applied = Observation {
+            version: 1,
+            instance,
+            slots,
+            confirmed: default(),
+        };
+        let uid = observation_map(client).await?.uid().ok_or_else(invalid)?;
+        let server = time::timeout(Duration::from_secs(12), server::Server::start(tls, listen))
+            .await
+            .map_err(io::Error::other)??;
+        Ok(Self {
+            applied,
+            uid,
+            server,
+        })
+    }
+
+    async fn reload(&mut self, records: &BTreeMap<DeviceName, Record<'_>>) -> io::Result<()> {
+        let desired = self.applied.desired(records)?;
+        self.server
+            .apply(desired.accounts()?, desired != self.applied)
+            .await?;
+        self.applied = desired;
+        Ok(())
+    }
+
+    async fn apply(
+        &mut self,
+        client: &kube::Client,
+        installation: &Installation,
+    ) -> io::Result<()> {
+        let mut map = observation_map(client).await?;
+        if map.metadata().uid.as_ref() != Some(&self.uid) {
+            return Err(invalid());
+        }
+        let before = Record::read(client, installation).await?;
+        self.reload(&before).await?;
+        let evidence = json::to_string(&self.applied)?;
+        let data = map.data.get_or_insert_default();
+        if data.get(RESULT) == Some(&evidence) {
+            return Ok(());
+        }
+        data.insert(RESULT.into(), evidence);
+        let after = Record::read(client, installation).await?;
+        if !Record::unchanged(&before, &after) {
+            return Ok(());
+        }
+        match client
+            .config_maps(SYSTEM)
+            .replace(OBSERVATION, &default(), &map)
+            .await
+        {
+            Ok(stored)
+                if stored.metadata().uid.as_ref() == Some(&self.uid) && stored.data == map.data =>
+            {
+                Ok(())
+            }
+            Err(kube::Error::Api(status)) if status.code == 409 => Ok(()),
+            _ => Err(io::Error::other("observation write failed")),
+        }
+    }
+}
+
 pub(super) async fn supervise(client: &kube::Client) -> io::Result<()> {
     let installation = Installation::new(Workloads::configured()?, NodeOperations::Required)?;
-    let records = Record::read(client, &installation).await?;
-    let slots = records
-        .iter()
-        .map(|(device, r)| {
-            Ok((
-                device.to_string(),
-                r.backend.uid().ok_or_else(invalid)?.into(),
-            ))
-        })
-        .collect::<io::Result<_>>()?;
-    let instance = Instance {
-        pod: identity("POD_UID")?,
-        process: nonce()?,
-    };
-    let mut applied = Observation {
-        version: 1,
-        instance,
-        slots,
-        confirmed: default(),
-    };
-    let uid = observation_map(client).await?.uid();
-    let mut server = time::timeout(
-        Duration::from_secs(12),
-        server::Server::start(Utf8Path::new("/tls"), "0.0.0.0:4222"),
+    let mut supervisor = Supervisor::start(
+        client,
+        &installation,
+        identity("POD_UID")?,
+        Utf8Path::new("/tls"),
+        "0.0.0.0:4222",
     )
-    .await
-    .map_err(io::Error::other)??;
+    .await?;
     loop {
-        time::timeout(Duration::from_secs(15), async {
-            let mut map = observation_map(client).await?;
-            if uid != map.uid() {
-                return Err(invalid());
-            }
-            let before = Record::read(client, &installation).await?;
-            let desired = applied.desired(&before)?;
-            server
-                .apply(desired.accounts()?, desired != applied)
-                .await?;
-            applied = desired;
-            let evidence = json::to_string(&applied)?;
-            let data = map.data.get_or_insert_default();
-            if data.get(RESULT) == Some(&evidence) {
-                return Ok(());
-            }
-            data.insert(RESULT.into(), evidence);
-            let after = Record::read(client, &installation).await?;
-            if !Record::unchanged(&before, &after) {
-                return Ok(());
-            }
-            match client
-                .config_maps(SYSTEM)
-                .replace(OBSERVATION, &default(), &map)
-                .await
-            {
-                Ok(stored) if stored.uid() == uid && stored.data == map.data => Ok(()),
-                Err(kube::Error::Api(status)) if status.code == 409 => Ok(()),
-                _ => Err(io::Error::other("observation write failed")),
-            }
-        })
+        time::timeout(
+            Duration::from_secs(15),
+            supervisor.apply(client, &installation),
+        )
         .await
         .map_err(io::Error::other)??;
         time::sleep(TICK).await;
     }
+}
+
+#[cfg(test)]
+k8s_openapi::k8s_if_ge_1_37! {
+    mod conformance;
 }
 
 #[cfg(test)]

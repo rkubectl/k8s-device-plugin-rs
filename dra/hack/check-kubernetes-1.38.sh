@@ -28,6 +28,23 @@ printf '%s  %s\n' "$digest" "$tmp/envtest.tar.gz" | shasum -a 256 -c -
 tar -xzf "$tmp/envtest.tar.gz" -C "$tmp"
 
 export KUBEBUILDER_ASSETS="$tmp/controller-tools/envtest"
+export K8S_OPENAPI_ENABLED_VERSION=1.37
+run_test() {
+    if ! cargo test --locked -p k8s-device-plugin-dra --example "$1" -- \
+        --ignored --exact "$2" > "$tmp/result" 2>&1; then
+        cat "$tmp/result" >&2
+        exit 1
+    fi
+    # Cargo also exits successfully if the filter matches no tests.
+    grep -F 'test result: ok. 1 passed' "$tmp/result" || { cat "$tmp/result" >&2; exit 1; }
+}
+
+# The broker test needs persistent ConfigMaps, but no scheduling components.
+if [ "${1:-}" = --nats-only ]; then
+    run_test nats_fabric protocol::conformance::durable_handoff
+    exit 0
+fi
+
 release=https://dl.k8s.io/release/v1.38.0
 download() {
     curl --fail --silent --show-error --location --retry 3 "$release/$1" -o "$2"
@@ -57,11 +74,4 @@ case "$platform" in
         ;;
 esac
 
-export K8S_OPENAPI_ENABLED_VERSION=1.37
-if ! cargo test --locked -p k8s-device-plugin-dra --example shared_fabric -- \
-    --ignored --exact tests::apiserver::kubernetes_1_38 > "$tmp/result" 2>&1; then
-    cat "$tmp/result" >&2
-    exit 1
-fi
-# Cargo also exits successfully if the filter matches no tests.
-grep -F 'test result: ok. 1 passed' "$tmp/result" || { cat "$tmp/result" >&2; exit 1; }
+run_test shared_fabric tests::apiserver::kubernetes_1_38

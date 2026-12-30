@@ -41,18 +41,7 @@ async fn reload_and_revoke() {
 async fn exercise() {
     let dir = Utf8TempDir::new().unwrap();
     for name in ["tls", "untrusted"] {
-        assert!(
-            process::Command::new(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/examples/nats_fabric/tls.sh"
-            ))
-            .arg(dir.path().join(name))
-            .output()
-            .await
-            .unwrap()
-            .status
-            .success()
-        );
+        test_tls(&dir.path().join(name)).await.unwrap();
     }
     let tls = dir.path().join("tls");
     let ca = tls.join("ca.crt");

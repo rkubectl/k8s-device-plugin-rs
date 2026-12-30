@@ -45,7 +45,7 @@ pub(super) struct Server {
     dir: Utf8TempDir,
     tls: Utf8PathBuf,
     listen: &'static str,
-    url: String,
+    pub(super) url: String,
     monitor: String,
     probe: KeyPair,
     accounts: Accounts,
@@ -251,6 +251,22 @@ impl Server {
             }
         }
     }
+}
+
+#[cfg(test)]
+pub(super) async fn test_tls(dir: &Utf8Path) -> io::Result<()> {
+    let result = process::Command::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/examples/nats_fabric/tls.sh"
+    ))
+    .arg(dir)
+    .kill_on_drop(true)
+    .output()
+    .await?;
+    if !result.status.success() {
+        return Err(io::Error::other("test certificate generation failed"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

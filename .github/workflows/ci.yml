@@ -79,7 +79,13 @@ jobs:
           grep -F 'broker_failure_blocks_activation_and_reuse ... ok' "$dir/pool"
           if [[ "$K8S_OPENAPI_ENABLED_VERSION" == 1.37 ]]; then
             grep -F 'controller_only_accounts_follow_acquisitions ... ok' "$dir/pool"
+            echo "$dir/$broker" >> "$GITHUB_PATH"
           fi
+      - name: Check NATS conformance with persistent ConfigMaps
+        if: matrix.features == '' && matrix.schema == '1.37'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh dra/hack/check-kubernetes-1.38.sh --nats-only
 
   proto:
     name: Protocol generation without protoc

@@ -46,7 +46,7 @@ fn map(state: &State, counter: u64) -> corev1::ConfigMap {
     slot_map(0, state, counter)
 }
 
-fn slot_map(index: usize, state: &State, counter: u64) -> corev1::ConfigMap {
+pub(super) fn slot_map(index: usize, state: &State, counter: u64) -> corev1::ConfigMap {
     let binding = PAIR[index];
     let slot = json::json!({
         "version": 1,

@@ -28,6 +28,40 @@ list. Before acknowledging removal, it verifies that every session for a
 removed key has closed, even when the account remains. The loopback monitor
 never appears on the Service. Participants use only `fabric.*` and reply inboxes.
 
+## Conformance with persistent ownership
+
+Run the [controller-only conformance test](protocol/conformance.rs) from
+the workspace root with NATS 2.15.4, OpenSSL and GitHub CLI available.
+
+```sh
+sh dra/hack/check-kubernetes-1.38.sh --nats-only
+```
+
+The command downloads the checksum-pinned Kubernetes 1.38.0 test binaries
+and uses the 1.37 Rust bindings. It starts private loopback instances of
+etcd, the API server and NATS. It ignores the host kubeconfig and creates
+its own slot and observation ConfigMaps. CI runs this check in the 1.37
+job alongside the two-schema broker tests.
+
+The [fabric suite](../../../dra-fabric/README.md#check-a-backend-before-deployment)
+expects a completed operation on success. The NATS controller needs
+multiple passes. The adapter advances the supervisor only after the
+controller reports outstanding work. It reconstructs each pass from the
+stored records and checks the slot UID, resource version and exact broker
+confirmation before completing the write. Only an API conflict counts as
+a fenced write. Timeouts and transport failures fail the test.
+
+Activation initially creates an empty account. The fixture enrolls one
+test participant for each active epoch and checks a fresh TLS login and
+message exchange. It also tries each retired key. During release it
+interrupts the supervisor after the broker removes access and before it
+writes confirmation. Access must be denied, but the controller must retain
+ownership until a later pass confirms removal.
+
+This check supplies claim identities and participant keys directly. It
+does not schedule Pods, validate a broker Pod, run node operations or
+exercise power loss. The broker and database live only for the test.
+
 ## Ownership and recovery
 
 Each claim reserves one of the two slots from the
