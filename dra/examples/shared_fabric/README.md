@@ -83,6 +83,20 @@ return of a [terminal Pod's reservation](../../../docs/validation/1r51/README.md
 The test supplies Pod status and creates replacements directly. The linked
 live test also exercises Job retries and real kubelets.
 
+The [two-slot test](tests/apiserver/multi.rs) runs in both modes. Kubernetes
+chooses distinct devices for concurrent claims A and B. Pod anti-affinity
+spreads each pair of consumers across the two simulated Nodes. Both Nodes
+have spare Pod capacity, so the test requires a scheduler event reporting
+that neither can allocate claim C. C stays unchanged when A drops from two
+consumers to one.
+
+After A's last consumer leaves, the fixture lets Kubernetes reassign the
+slot to C before the fabric controller polls again. The controller must
+retire A's ownership before activating C with a fresh epoch. The test
+replays A's delayed release and checks for HTTP 409, unchanged ownership
+for C, stable claim and backend revisions for B, and unchanged inventory.
+It then drains all three claims and verifies withdrawal.
+
 The mock kubelet client calls the example plugin over private Unix sockets.
 Two temporary worker directories hold separate metadata and CDI files. The
 test rebuilds the plugin between calls to exercise prepare retries, detaches

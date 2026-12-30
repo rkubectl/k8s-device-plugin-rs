@@ -17,6 +17,7 @@ use k8s_device_plugin_test::dra_plugin::MockDraPluginClient;
 
 use super::*;
 
+mod multi;
 mod restart;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -179,7 +180,7 @@ current-context: local
     )?;
     let mut scheduler = Server::component(&assets, path, "kube-scheduler", &[])?;
     tokio::select! {
-        result = time::timeout(Duration::from_secs(120), exercise(&client, path)) => result?,
+        result = time::timeout(Duration::from_secs(180), exercise(&client, path)) => result?,
         result = async {
             loop {
                 time::sleep(Duration::from_millis(250)).await;
@@ -233,10 +234,12 @@ async fn exercise(client: &kube::Client, dir: &Utf8Path) -> Result<()> {
         node.metadata_mut().name = Some(name.into());
         node.labels_mut()
             .insert("fabric.example.com/island".into(), "a".into());
+        node.labels_mut()
+            .insert("kubernetes.io/hostname".into(), name.into());
         let mut node = nodes.create(&default(), &node).await?;
-        // Stand in for the kubelet and node lifecycle controller. Capacity
-        // for one Pod forces the two consumers onto different workers.
-        let capacity = BTreeMap::from([("pods".into(), apiresource::Quantity("1".into()))]);
+        // A, B and C can each run one consumer here. Only fabric capacity
+        // should keep C waiting when both devices are allocated.
+        let capacity = BTreeMap::from([("pods".into(), apiresource::Quantity("3".into()))]);
         node.status = Some(corev1::NodeStatus {
             allocatable: Some(capacity.clone()),
             capacity: Some(capacity),
@@ -252,35 +255,69 @@ async fn exercise(client: &kube::Client, dir: &Utf8Path) -> Result<()> {
         node.spec.get_or_insert_default().taints = None;
         nodes.replace(name, &default(), &node).await?;
     }
-    let mut map = slot(0, &json::json!("Idle"));
-    map.metadata_mut().uid = None;
-    map.metadata_mut().resource_version = None;
-    client
-        .config_maps(backend::SYSTEM)
-        .create(&default(), &map)
-        .await?;
+    for binding in std::iter::once(SINGLE).chain(PAIR) {
+        let mut map = slot_record(binding, String::new(), 0, &json::json!("Idle"));
+        map.metadata_mut().uid = None;
+        map.metadata_mut().resource_version = None;
+        client
+            .config_maps(backend::SYSTEM)
+            .create(&default(), &map)
+            .await?;
+    }
 
     for mode in [NodeOperations::Required, NodeOperations::SkipAll] {
         lifecycle(client, mode, dir).await?;
+        Box::pin(multi::exercise(client, mode)).await?;
     }
     Ok(())
 }
 
+async fn create_claim(client: &kube::Client, name: &str) -> Result<resourcev1::ResourceClaim> {
+    let mut claim = resourcev1::ResourceClaim::default();
+    claim.metadata_mut().name = Some(name.into());
+    set_fabric_request(&mut claim);
+    let created = client
+        .resource_claims(NAMESPACE)
+        .create(&default(), &claim)
+        .await?;
+    assert!(created.allocation().is_none());
+    Ok(created)
+}
+
 async fn submit(
     client: &kube::Client,
+    claim: &str,
     name: &str,
 ) -> Result<resourcev1::ResourceClaimConsumerReference> {
+    let labels = BTreeMap::from([("fabric.example.com/claim".into(), claim.into())]);
     let pod = corev1::Pod {
         metadata: metav1::ObjectMeta {
             name: Some(name.into()),
+            labels: Some(labels.clone()),
             ..default()
         },
         spec: Some(corev1::PodSpec {
+            affinity: Some(corev1::Affinity {
+                pod_anti_affinity: Some(corev1::PodAntiAffinity {
+                    required_during_scheduling_ignored_during_execution: Some(vec![
+                        corev1::PodAffinityTerm {
+                            label_selector: Some(metav1::LabelSelector {
+                                match_labels: Some(labels),
+                                ..default()
+                            }),
+                            topology_key: "kubernetes.io/hostname".into(),
+                            ..default()
+                        },
+                    ]),
+                    ..default()
+                }),
+                ..default()
+            }),
             automount_service_account_token: Some(false),
             restart_policy: Some("Never".into()),
             resource_claims: Some(vec![corev1::PodResourceClaim {
                 name: "fabric".into(),
-                resource_claim_name: Some("shared".into()),
+                resource_claim_name: Some(claim.into()),
                 ..default()
             }]),
             containers: vec![corev1::Container {
@@ -310,12 +347,13 @@ async fn submit(
 
 async fn reservations(
     client: &kube::Client,
+    name: &str,
     pods: &[&resourcev1::ResourceClaimConsumerReference],
 ) -> Result<resourcev1::ResourceClaim> {
     let claims = client.resource_claims(NAMESPACE);
     let deadline = time::Instant::now() + Duration::from_secs(25);
     loop {
-        let claim = claims.get("shared").await?;
+        let claim = claims.get(name).await?;
         let refs = claim
             .status
             .as_ref()
@@ -338,7 +376,7 @@ async fn reservations(
                 .list(&default())
                 .await?;
             panic!(
-                "waiting for {} reservations, found {refs:?}, events: {:?}",
+                "waiting for {} reservations on {name}, found {refs:?}, events: {:?}",
                 pods.len(),
                 events.items.iter().map(|e| &e.message).collect::<Vec<_>>()
             );
@@ -458,6 +496,15 @@ async fn conflict_at_activation(client: &kube::Client, fabric: &FabricSlot) -> R
     maps.patch(SINGLE.name, &default(), &api::Patch::Merge(&patch))
         .await?;
     let error = fabric.reconcile(client, stale).await.unwrap_err();
+    assert_conflict(error);
+    let fresh = Backend::read(client, SINGLE, fabric).await?;
+    assert!(matches!(fresh.state(), State::Pending { .. }));
+    assert_eq!(fresh.epoch(), epoch);
+    assert_eq!(claims.get("shared").await?.resource_version(), revision);
+    Ok(epoch)
+}
+
+fn assert_conflict(error: io::Error) {
     let source = error
         .get_ref()
         .and_then(|e| e.downcast_ref::<kube::Error>());
@@ -465,11 +512,6 @@ async fn conflict_at_activation(client: &kube::Client, fabric: &FabricSlot) -> R
         matches!(source, Some(kube::Error::Api(status)) if status.code == 409),
         "{error}"
     );
-    let fresh = Backend::read(client, SINGLE, fabric).await?;
-    assert!(matches!(fresh.state(), State::Pending { .. }));
-    assert_eq!(fresh.epoch(), epoch);
-    assert_eq!(claims.get("shared").await?.resource_version(), revision);
-    Ok(epoch)
 }
 
 // A device can also give a definitive negative answer. Simulate its report
@@ -486,7 +528,7 @@ async fn reject_provisioning(
         pending.epoch().to_owned()
     };
     let claims = client.resource_claims(NAMESPACE);
-    let mut claim = reservations(client, &[pod]).await?;
+    let mut claim = reservations(client, "shared", &[pod]).await?;
     assert!(fabric.allocated(&claim));
     let [device] = claim
         .status
@@ -581,24 +623,24 @@ async fn retained_attempt(
     fabric: &FabricSlot,
     controller: restart::Controller<'_>,
 ) -> Result<RetainedAttempt> {
-    let failed = submit(client, "first-a").await?;
-    let allocated = reservations(client, &[&failed]).await?;
+    let failed = submit(client, "shared", "first-a").await?;
+    let allocated = reservations(client, "shared", &[&failed]).await?;
     let epoch = Box::pin(controller.acquire(client, fabric, &failed, &allocated)).await?;
     let first_node = bound_node(client, &failed).await?;
-    let succeeded = submit(client, "first-b").await?;
+    let succeeded = submit(client, "shared", "first-b").await?;
     assert_ne!(first_node, bound_node(client, &succeeded).await?);
-    let shared = reservations(client, &[&failed, &succeeded]).await?;
+    let shared = reservations(client, "shared", &[&failed, &succeeded]).await?;
     let active = Backend::read(client, SINGLE, fabric).await?;
     assert_eq!(active.epoch(), epoch);
     assert_eq!(shared.allocation(), allocated.allocation());
     assert!(fabric.ready(&shared, &active)?);
 
     finish(client, &failed, "Failed").await?;
-    let remaining = reservations(client, &[&succeeded]).await?;
+    let remaining = reservations(client, "shared", &[&succeeded]).await?;
     assert_eq!(remaining.allocation(), shared.allocation());
     assert!(fabric.ready(&remaining, &active)?);
     finish(client, &succeeded, "Succeeded").await?;
-    let released = reservations(client, &[]).await?;
+    let released = reservations(client, "shared", &[]).await?;
     assert!(released.device_statuses().is_none_or(<[_]>::is_empty));
     reconcile(client, fabric).await?;
     assert_eq!(
@@ -702,18 +744,12 @@ async fn lifecycle(client: &kube::Client, mode: NodeOperations, dir: &Utf8Path) 
     );
 
     let claims = client.resource_claims(NAMESPACE);
-    let created = {
-        let mut claim = resourcev1::ResourceClaim::default();
-        claim.metadata_mut().name = Some("shared".into());
-        set_fabric_request(&mut claim);
-        claims.create(&default(), &claim).await?
-    };
-    assert!(created.allocation().is_none());
+    let created = create_claim(client, "shared").await?;
     let retained = retained_attempt(client, &fabric, restart::Controller { dir, mode }).await?;
-    let a = submit(client, "participant-a").await?;
-    reservations(client, &[&a]).await?;
+    let a = submit(client, "shared", "participant-a").await?;
+    reservations(client, "shared", &[&a]).await?;
     let rejected = reject_provisioning(client, &fabric, &a).await?;
-    let mut allocated = reservations(client, &[&a]).await?;
+    let mut allocated = reservations(client, "shared", &[&a]).await?;
     assert_eq!(allocated.uid(), created.uid());
     assert!(fabric.allocated(&allocated));
     assert!(allocated.device_statuses().is_none_or(<[_]>::is_empty));
@@ -756,10 +792,10 @@ async fn lifecycle(client: &kube::Client, mode: NodeOperations, dir: &Utf8Path) 
     let active = Backend::read(client, SINGLE, &fabric).await?;
     assert_ne!(active.epoch(), rejected);
     assert_ne!(active.epoch(), retained.epoch);
-    let b = submit(client, "participant-b").await?;
+    let b = submit(client, "shared", "participant-b").await?;
     let second_node = bound_node(client, &b).await?;
     assert_ne!(first_node, second_node);
-    let ready = reservations(client, &[&a, &b]).await?;
+    let ready = reservations(client, "shared", &[&a, &b]).await?;
     assert_eq!(ready.allocation(), allocated.allocation());
     assert_ne!(stale_epoch, active.epoch());
     assert!(fabric.ready(&ready, &active)?);
@@ -821,11 +857,11 @@ async fn lifecycle(client: &kube::Client, mode: NodeOperations, dir: &Utf8Path) 
     let pods = client.pods(NAMESPACE);
     let delete = api::DeleteParams::default().grace_period(0);
     pods.delete(&a.name, &delete).await?;
-    let remaining = reservations(client, &[&b]).await?;
+    let remaining = reservations(client, "shared", &[&b]).await?;
     assert_eq!(remaining.allocation(), ready.allocation());
     assert!(fabric.ready(&remaining, &active)?);
     pods.delete(&b.name, &delete).await?;
-    let released = reservations(client, &[]).await?;
+    let released = reservations(client, "shared", &[]).await?;
     assert_eq!(released.uid(), created.uid());
     assert!(released.device_statuses().is_none_or(<[_]>::is_empty));
     first
