@@ -136,6 +136,12 @@ pub async fn check<S: FabricSnapshot>(
     idle().await?.release().await?;
     let mut delayed_reserve = Some(idle().await?);
     let mut retired = Vec::<FabricAttachment>::new();
+    let check_retired = async |bindings: &[FabricAttachment]| {
+        for old in bindings {
+            require(!probe(old).await?, "retired binding regained access")?;
+        }
+        Ok::<_, io::Error>(())
+    };
     let mut delayed_activate: Option<S> = None;
     let mut delayed_release: Option<S> = None;
     let mut cleanup = None;
@@ -213,14 +219,13 @@ pub async fn check<S: FabricSnapshot>(
                 cleanup = Some((binding.clone(), handle));
             }
             require(probe(&binding).await?, "active binding has no access")?;
-            for old in &retired {
-                require(!probe(old).await?, "retired binding regained access")?;
-            }
+            check_retired(&retired).await?;
             delayed_release = Some(snapshot);
             observe(&active).await?.release().await?;
         }
         idle().await?;
         require(!probe(&binding).await?, "release left effective access")?;
+        check_retired(&retired).await?;
         if let (Some(worker), Some((old, handle))) = (node, &cleanup) {
             for _ in 0..2 {
                 worker.detach(old, handle).await?;
@@ -233,5 +238,5 @@ pub async fn check<S: FabricSnapshot>(
         retired.push(binding);
     }
     idle().await?;
-    Ok(())
+    check_retired(&retired).await
 }

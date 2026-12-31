@@ -36,6 +36,15 @@ pub(crate) struct ControlPlane {
     _etcd: Server,
 }
 
+// The serving certificate can be visible before the API server finishes
+// writing it. Retry client construction and the readiness request together.
+async fn ready_client(config: &kube::Config) -> Option<kube::Client> {
+    let client = kube::Client::try_from(config.clone()).ok()?;
+    let request = http::Request::get("/readyz").body(Vec::new()).ok()?;
+    client.request_text(request).await.ok()?;
+    Some(client)
+}
+
 pub(crate) async fn start(path: &Utf8Path) -> Result<ControlPlane> {
     let assets = fs::canonicalize(env::var("KUBEBUILDER_ASSETS")?)?;
     let mut random = [0; 16];
@@ -93,20 +102,15 @@ pub(crate) async fn start(path: &Utf8Path) -> Result<ControlPlane> {
             .spawn()?,
     );
 
-    let cert = path.join("apiserver.crt");
     let mut config = kube::Config::new(format!("https://{addr}").parse()?);
     config.auth_info.token = Some(token.into());
-    config.root_cert_file = Some(cert.clone().into_std_path_buf());
+    config.root_cert_file = Some(path.join("apiserver.crt").into_std_path_buf());
     let client = time::timeout(Duration::from_secs(60), async {
         loop {
             assert_eq!(etcd.0.try_wait()?, None, "etcd exited");
             assert_eq!(api.0.try_wait()?, None, "kube-apiserver exited");
-            if cert.exists() {
-                let client = kube::Client::try_from(config.clone())?;
-                let request = http::Request::get("/readyz").body(Vec::new())?;
-                if client.request_text(request).await.is_ok() {
-                    return Result::Ok(client);
-                }
+            if let Some(client) = ready_client(&config).await {
+                return Result::Ok(client);
             }
             time::sleep(Duration::from_millis(250)).await;
         }
@@ -142,4 +146,18 @@ current-context: local
         _api: api,
         _etcd: etcd,
     })
+}
+
+#[tokio::test]
+async fn incomplete_serving_certificate_is_not_ready() -> Result<()> {
+    let dir = private_dir()?;
+    let cert = dir.path().join("apiserver.crt");
+    let mut config = kube::Config::new("https://127.0.0.1:0".parse()?);
+    config.root_cert_file = Some(cert.as_std_path().into());
+    assert!(ready_client(&config).await.is_none());
+    for content in ["", "-----BEGIN CERTIFICATE-----\n"] {
+        fs::write(&cert, content)?;
+        assert!(ready_client(&config).await.is_none());
+    }
+    Ok(())
 }

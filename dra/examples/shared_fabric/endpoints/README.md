@@ -22,6 +22,11 @@ binding on Programmed and has a separate SetupFailed signal. A node writer
 can own link health separately. Keep scheduling, binding and claim
 allocation with Kubernetes.
 
+The NIC class supplies an opaque profile. The controller and worker compare
+the full allocation, including the ordered configuration for this driver
+and each request. The simulator checks agreement only. A hardware driver
+must also validate and apply its parameters.
+
 ## Run the example
 
 Use the [native two-worker prerequisites](../README.md#repeatable-two-worker-test)

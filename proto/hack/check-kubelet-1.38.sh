@@ -9,6 +9,11 @@ if [ "$(git -C proto/kubelet rev-parse HEAD)" != "$pin" ]; then
     echo "Initialize proto/kubelet at the repository pin $pin before comparing" >&2
     exit 1
 fi
+changes=$(git -C proto/kubelet status --porcelain --untracked-files=all)
+if [ -n "$changes" ]; then
+    echo "Local changes in proto/kubelet prevent comparison with the pinned sources" >&2
+    exit 1
+fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -34,6 +39,19 @@ if ! grep '^kubelet/.*\.proto$' "$tmp/package" > "$tmp/files"; then
 fi
 
 status=0
+# Only the API versions selected by the package are in scope. A new
+# sibling definition can change that API even when api.proto is unchanged.
+sed 's|^kubelet/||; s|/[^/]*$||' "$tmp/files" | sort -u > "$tmp/dirs"
+while IFS= read -r dir; do
+    git -C "$tmp/upstream" ls-tree --name-only "$commit" -- "$dir/" > "$tmp/siblings"
+    while IFS= read -r src; do
+        case "$src" in *.proto) ;; *) continue ;; esac
+        if ! grep -Fxq "kubelet/$src" "$tmp/files"; then
+            echo "Review unpackaged protocol $src at $tag" >&2
+            status=1
+        fi
+    done < "$tmp/siblings"
+done < "$tmp/dirs"
 while IFS= read -r file; do
     src=${file#kubelet/}
     pinned=$(git -C proto/kubelet rev-parse --verify "$pin:$src")

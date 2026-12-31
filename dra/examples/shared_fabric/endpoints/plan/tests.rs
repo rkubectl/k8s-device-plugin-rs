@@ -1,3 +1,6 @@
+use k8s_openapi::apimachinery::pkg::runtime;
+
+use k8s_device_plugin_dra::ClaimResolver;
 use k8s_device_plugin_test::kube_mock;
 
 use super::*;
@@ -69,6 +72,52 @@ fn resolve(claim: &resourcev1::ResourceClaim) -> Option<Observation> {
         "generated",
         claim,
     )
+}
+
+#[tokio::test]
+async fn planning_matches_the_resolvers_driver_and_request_scopes() {
+    let mut claim = local();
+    let config = |driver: &str, requests, source: &str| resourcev1::DeviceAllocationConfiguration {
+        opaque: Some(resourcev1::OpaqueDeviceConfiguration {
+            driver: driver.into(),
+            parameters: runtime::RawExtension(json::json!({"profile": "local"})),
+        }),
+        requests,
+        source: source.into(),
+    };
+    let devices = claim.allocation_mut().unwrap().devices.as_mut().unwrap();
+    devices.config = Some(vec![
+        config(DRIVER, Some(vec!["nic".into()]), "FromClass"),
+        config("other.example.com", None, "FromClass"),
+        config(DRIVER, None, "FromClaim"),
+    ]);
+    let planned = resolve(&claim).unwrap();
+    let (client, mut handle) = kube_mock::mock_kube_client();
+    let resolver = ClaimResolver::new(client, DRIVER.parse().unwrap());
+    let identity = ClaimRef {
+        namespace: NAMESPACE.into(),
+        name: "generated".into(),
+        uid: "local-uid".into(),
+    };
+    let (resolved, _) = tokio::join!(
+        resolver.resolve(&identity),
+        kube_mock::respond(&mut handle, 200, &claim)
+    );
+    assert_eq!(planned.devices, resolved.unwrap().devices);
+    let [nic, accelerator] = planned.devices.as_slice() else {
+        panic!("expected both local devices");
+    };
+    assert!(
+        nic.opaque_configs()
+            .map(|entry| entry.source.as_str())
+            .eq(["FromClass", "FromClaim"])
+    );
+    assert!(
+        accelerator
+            .opaque_configs()
+            .map(|entry| entry.source.as_str())
+            .eq(["FromClaim"])
+    );
 }
 
 #[test]

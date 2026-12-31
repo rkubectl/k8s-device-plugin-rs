@@ -29,6 +29,8 @@ struct Record {
     epoch: String,
     state: State,
     forwarding: Option<FabricAttachment>,
+    #[cfg(test)]
+    retired: Option<FabricAttachment>,
     endpoint: Option<FabricAttachment>,
 }
 
@@ -50,6 +52,8 @@ impl Device {
                 epoch: String::new(),
                 state: State::Idle,
                 forwarding: None,
+                #[cfg(test)]
+                retired: None,
                 endpoint: None,
             }),
         })
@@ -121,6 +125,18 @@ impl Snapshot<'_> {
             }
             #[cfg(test)]
             State::Idle if self.device.fault == Some(tests::Fault::LostRevocation) => {}
+            #[cfg(test)]
+            State::Idle if self.device.fault == Some(tests::Fault::RestoreRetired) => {
+                if record
+                    .forwarding
+                    .as_ref()
+                    .is_some_and(|binding| binding.owner.uid == "second")
+                {
+                    record.forwarding = record.retired.take();
+                } else {
+                    record.retired = record.forwarding.take();
+                }
+            }
             State::Idle => record.forwarding = None,
         }
         record.state = state;
@@ -240,6 +256,7 @@ mod tests {
         StaleAttach,
         UidOnlyDetach,
         LostRevocation,
+        RestoreRetired,
     }
 
     impl Fault {
@@ -325,6 +342,7 @@ mod tests {
                 "replacement endpoint missing or changed",
             ),
             (Fault::LostRevocation, "release left effective access"),
+            (Fault::RestoreRetired, "retired binding regained access"),
         ] {
             let mut device = Device::new(NodeOperations::Required)?;
             device.fault = Some(fault);

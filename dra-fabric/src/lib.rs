@@ -607,9 +607,9 @@ impl FabricSlot {
             }
             let results = claim.allocation_results().unwrap_or_default();
             if results.is_empty() {
-                // The scheduler may omit empty results for a zero-request claim.
+                // A zero-request claim may omit empty results and, on 1.37, spec.
                 // Keep it in the list for the dedicated namespace drain check.
-                if claim.spec().is_some_and(|spec| {
+                if claim.spec().is_none_or(|spec| {
                     spec.devices
                         .as_ref()
                         .and_then(|devices| devices.requests.as_ref())

@@ -215,13 +215,39 @@ async fn scheduled_pair(client: &kube::Client, slot: &FabricSlot) -> Result<()> 
     let node = bound_node(client, &a).await?;
     let other = bound_node(client, &b).await?;
     assert_ne!(node, other);
+    let nic = local
+        .devices
+        .iter()
+        .find(|device| device.device_name.as_str() == "nic")
+        .unwrap();
+    assert_eq!(nic.opaque_configs().len(), 1);
+    assert_eq!(nic.opaque_configs().next().unwrap().source, "FromClass");
     crate::endpoints::authorize(client, slot, &node, &local).await?;
+    let mut stale = local.clone();
+    stale.devices = stale
+        .devices
+        .into_iter()
+        .map(|device| device.with_opaque_configs(&[]))
+        .collect();
+    assert_eq!(
+        crate::endpoints::authorize(client, slot, &node, &stale)
+            .await
+            .unwrap_err()
+            .to_string(),
+        "no confirmed local endpoint"
+    );
     assert!(
         crate::endpoints::authorize(client, slot, &other, &local)
             .await
             .is_err()
     );
-    assert!(withdraw(client.clone(), Deployment::Single).await.is_err());
+    let blocked = withdraw(client.clone(), Deployment::Single)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        blocked.to_string(),
+        "remove all fixture claims before withdrawal"
+    );
     for (pod, name) in [(&a, &first), (&b, &second)] {
         client
             .pods(NAMESPACE)

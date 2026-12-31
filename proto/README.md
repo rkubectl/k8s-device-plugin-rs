@@ -38,9 +38,10 @@ sh proto/hack/check-kubelet-1.38.sh
 cargo test --locked -p k8s-device-plugin-proto --all-features
 ```
 
-The script compares the Git blobs of every packaged kubelet `.proto` file
-at the repository pin with the newest stable `kubernetes/kubelet` tag in
-the `v0.38.x` series. It fetches the upstream source into a temporary bare
+The script requires a clean kubelet submodule at the repository pin.
+It compares every packaged kubelet `.proto` file with the newest stable
+`kubernetes/kubelet` tag in the `v0.38.x` series and flags extra protocol
+files in the selected API versions. It fetches upstream into a temporary bare
 repository and leaves the pin untouched. Review any difference, including
 comments, before deciding whether a wire change affects a driver.
 

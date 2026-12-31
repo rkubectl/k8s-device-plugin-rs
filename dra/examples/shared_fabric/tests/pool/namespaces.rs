@@ -22,6 +22,13 @@ async fn outside_zero_request_claims_allow_provision_release_and_withdrawal() {
     let devices = empty.spec_mut().unwrap().devices.as_mut().unwrap();
     devices.requests = Some(vec![]);
     tenants.claims.extend([omitted, empty]);
+    k8s_openapi::k8s_if_ge_1_37! {
+        for (name, empty) in [("no-spec", false), ("empty-no-spec", true)] {
+            let mut claim = without_results(name, empty);
+            claim.spec = None;
+            tenants.claims.push(claim);
+        }
+    }
     tenants.provision().await;
     assert_eq!(tenants.record(0)["state"]["Active"]["uid"], "a");
     tenants.claims.drain(..2);
@@ -56,11 +63,6 @@ async fn requested_devices_without_results_prevent_release() {
         assert!(tenants.step().await.is_err());
         assert_eq!(tenants.maps, original);
     }
-    k8s_openapi::k8s_if_ge_1_37! {
-        tenants.claims[0].spec = None;
-        assert!(tenants.step().await.is_err());
-        assert_eq!(tenants.maps, original);
-    }
 }
 
 #[tokio::test]
@@ -75,6 +77,9 @@ async fn withdrawal_checks_both_namespaces_and_outside_allocations_twice() {
     let mut no_requests = without_results("no-requests", false);
     no_requests.metadata_mut().namespace = Some(NAMESPACE.into());
     no_requests.spec_mut().unwrap().devices = None;
+    k8s_openapi::k8s_if_ge_1_37! {
+        no_requests.spec = None;
+    }
     for claim in [pending, terminating, foreign, no_requests] {
         for late in [false, true] {
             let (client, mut handle) = mock_kube_client();

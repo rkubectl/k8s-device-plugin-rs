@@ -845,7 +845,18 @@ class Fabric:
             and reservations(claim) == {uid(pod)},
             "Wrong endpoint identity",
         )
-        results = claim["status"]["allocation"]["devices"]["results"]
+        devices = claim["status"]["allocation"]["devices"]
+        require(
+            devices.get("config") == [
+                {
+                    "source": "FromClass",
+                    "requests": ["nic"],
+                    "opaque": {"driver": DRIVER, "parameters": {"profile": "local-nic"}},
+                }
+            ],
+            "Expected the NIC class profile on the local allocation",
+        )
+        results = devices["results"]
         require(
             len(results) == 2 and {r["request"] for r in results} == {"nic", "accelerator"},
             "Incomplete local allocation",

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use k8s_openapi::api::resource::v1 as resourcev1;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1 as metav1;
 use kube::ResourceExt as _;
@@ -126,7 +128,8 @@ impl Observation {
             return None;
         }
         let pool = local_pool(node);
-        let results = claim.allocation_results()?;
+        let devices = allocation.devices.as_ref()?;
+        let results = devices.results.as_ref()?;
         if results.len() != 2 {
             return None;
         }
@@ -169,6 +172,21 @@ impl Observation {
                 return None;
             }
         }
+        // Match ClaimResolver's driver scope before applying request selectors.
+        // Authorization compares the entire projection, including parameters.
+        let configs = devices
+            .config
+            .iter()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .opaque
+                    .as_ref()
+                    .is_some_and(|opaque| opaque.driver == DRIVER)
+            })
+            .cloned()
+            .map(Arc::new)
+            .collect::<Vec<_>>();
         Some(Self {
             endpoint: Endpoint {
                 pod: pod.into(),
@@ -179,7 +197,10 @@ impl Observation {
             },
             devices: results
                 .iter()
-                .map(AllocatedDevice::try_from)
+                .map(|result| {
+                    AllocatedDevice::try_from(result)
+                        .map(|device| device.with_opaque_configs(&configs))
+                })
                 .collect::<Result<_, _>>()
                 .ok()?,
             version,

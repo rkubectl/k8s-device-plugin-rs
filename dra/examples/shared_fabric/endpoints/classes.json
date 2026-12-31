@@ -25,6 +25,14 @@
         "name": "nic.fabric.example.com"
       },
       "spec": {
+        "config": [
+          {
+            "opaque": {
+              "driver": "fabric.example.com",
+              "parameters": { "profile": "local-nic" }
+            }
+          }
+        ],
         "selectors": [
           {
             "cel": {
