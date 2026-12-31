@@ -1041,7 +1041,7 @@ dependencies = [
 
 [[package]]
 name = "k8s-device-plugin"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "k8s-device-plugin-core",
  "k8s-device-plugin-dra",
@@ -1052,7 +1052,7 @@ dependencies = [
 
 [[package]]
 name = "k8s-device-plugin-core"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "async-trait",
  "camino",
@@ -1065,7 +1065,7 @@ dependencies = [
 
 [[package]]
 name = "k8s-device-plugin-dra"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -1103,7 +1103,7 @@ dependencies = [
 
 [[package]]
 name = "k8s-device-plugin-dra-controller"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "async-trait",
  "http",
@@ -1124,7 +1124,7 @@ dependencies = [
 
 [[package]]
 name = "k8s-device-plugin-dra-core"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "async-trait",
  "k8s-device-plugin-core",
@@ -1138,7 +1138,7 @@ dependencies = [
 
 [[package]]
 name = "k8s-device-plugin-dra-fabric"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "async-trait",
  "k8s-device-plugin-dra-controller",
@@ -1154,7 +1154,7 @@ dependencies = [
 
 [[package]]
 name = "k8s-device-plugin-example"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "camino",
  "k8s-device-plugin-lib",
@@ -1165,7 +1165,7 @@ dependencies = [
 
 [[package]]
 name = "k8s-device-plugin-lib"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "camino",
  "camino-tempfile",
@@ -1185,7 +1185,7 @@ dependencies = [
 
 [[package]]
 name = "k8s-device-plugin-proto"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "prost",
  "protox",
@@ -1196,7 +1196,7 @@ dependencies = [
 
 [[package]]
 name = "k8s-device-plugin-test"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "camino",
  "camino-tempfile",
@@ -1231,7 +1231,7 @@ dependencies = [
 
 [[package]]
 name = "k8s-quantity"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "bigdecimal",
  "k8s-openapi",
