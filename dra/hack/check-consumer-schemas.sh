@@ -167,8 +167,10 @@ async fn report_conditions(
     publisher: &$publisher_crate::ClaimDeviceStatusPublisher,
     claim: &$claim_crate::ClaimRef,
     key: &$publisher_crate::ClaimDeviceStatusKey,
+    version: &str,
     condition: k8s_openapi::apimachinery::pkg::apis::meta::v1::Condition,
 ) -> Result<$publisher_crate::ClaimDeviceStatusPublishOutcome, $publisher_crate::ClaimDeviceConditionError> {
+    publisher.publish_conditions_at_version(claim, version, key, std::slice::from_ref(&condition), &[]).await?;
     publisher.publish_conditions(claim, key, &[condition], &[\"example.com/Failed\"]).await
 }
 let _ = report_conditions;

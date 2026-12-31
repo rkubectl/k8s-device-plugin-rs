@@ -546,6 +546,9 @@ class Fabric:
             and self.attachment("shared", 2) == before,
             "Restart changed live attachments",
         )
+        self.reject_withdrawal()
+
+    def reject_withdrawal(self):
         try:
             self.k(
                 "exec",
@@ -655,8 +658,9 @@ class Fabric:
         self.k("delete", "resourceclaim/waiting", "deployment/participants")
         self.withdraw(slices, active)
 
-    def withdraw(self, slices, active):
-        self.k("delete", "deviceclass/" + DRIVER, ns=None)
+    def withdraw(self, slices, active, endpoints=False):
+        if not endpoints:
+            self.k("delete", "deviceclass/" + DRIVER, ns=None)
         spec = self.get("deployment/controller", ns=SYSTEM)["spec"]["template"]["spec"]
         print("Stopping controller for withdrawal", file=sys.stderr, flush=True)
         self.k("delete", "deployment/controller", "--cascade=foreground", ns=SYSTEM)
@@ -674,7 +678,8 @@ class Fabric:
         self.k(
             "wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/retire", "--timeout=90s", ns=SYSTEM
         )
-        require(not self.slices(), "Withdrawal left advertised inventory")
+        expected = [s for s in slices if s["spec"].get("nodeName")] if endpoints else []
+        require(self.slices() == expected, "Withdrawal changed the wrong inventory")
         idle = self.backend()
         require(record(idle)["state"] == "Idle" and epoch(idle) == epoch(active), "Backend did not drain")
 
@@ -825,6 +830,200 @@ class Fabric:
             "remainingSlices": 0,
         }
 
+    def check_endpoint(self, pod, routes, shared):
+        node = pod["spec"]["nodeName"]
+        [local] = [
+            r["resourceClaimName"]
+            for r in pod["status"]["resourceClaimStatuses"]
+            if r["name"] == "local"
+        ]
+        claim = self.get("resourceclaim", local)
+        [entry] = [r for r in routes["pair"] if r["uid"] == uid(pod)]
+        require(
+            entry["node"] == node
+            and entry["claim"]["uid"] == uid(claim)
+            and reservations(claim) == {uid(pod)},
+            "Wrong endpoint identity",
+        )
+        results = claim["status"]["allocation"]["devices"]["results"]
+        require(
+            len(results) == 2 and {r["request"] for r in results} == {"nic", "accelerator"},
+            "Incomplete local allocation",
+        )
+        for result in results:
+            check_policy(result, False)
+            require(
+                result["driver"] == DRIVER
+                and result["pool"] == "endpoint/" + node
+                and result["device"] == result["request"],
+                "Wrong worker or device",
+            )
+        [nic] = claim["status"]["devices"]
+        [success] = [c for c in nic["conditions"] if c["type"] == DRIVER + "/Programmed"]
+        require(
+            nic["device"] == "nic"
+            and success["status"] == "True"
+            and success["message"] == routes["token"],
+            "Unconfirmed NIC",
+        )
+        log = self.k("logs", pod["metadata"]["name"])
+        files = hashes(node)
+        expected = {f"{DRIVER}_metadata_{uid(claim)}_{r}.json" for r in ("nic", "accelerator")}
+        expected.add(f"dra-device-metadata/{uid(claim)}/journal.json")
+        if not self.controller_only:
+            expected.update(
+                [
+                    f"{DRIVER}_metadata_{uid(shared)}_fabric.json",
+                    f"dra-device-metadata/{uid(shared)}/journal.json",
+                ]
+            )
+        require(
+            {line.split(maxsplit=1)[1] for line in files} == expected,
+            f"Unexpected preparation on {node}: {files}",
+        )
+        require(
+            uid(claim) in log and (uid(shared) in log) != self.controller_only,
+            "Missing or unexpected mounted metadata",
+        )
+        return {"pod": uid(pod), "node": node, "local": uid(claim), "files": sorted(expected)}
+
+    def endpoints(self):
+        fixture = FIXTURE / "endpoints"
+        self.k("label", "nodes", *sorted(self.workers), LABEL + "=a")
+        self.k("apply", "-f", FIXTURE / "k8s/access.yaml", ns=None)
+        self.k("create", "-f", FIXTURE / "backend.yaml", ns=SYSTEM)
+        self.k("apply", "-k", fixture / ("skip-slot" if self.controller_only else "driver"), ns=None)
+        for resource in ("deployment/controller", "daemonset/node"):
+            self.k("rollout", "status", resource, "--timeout=120s", ns=SYSTEM)
+        drivers = self.get("pods", ns=SYSTEM)["items"]
+        require(
+            len(drivers) == 3
+            and all(p["status"]["containerStatuses"][0]["imageID"] == self.image for p in drivers),
+            "Wrong driver image",
+        )
+        until("Checking cluster and node publications", lambda: len(self.slices()) == 3)
+        slices = self.slices()
+        require(
+            {s["spec"]["pool"]["name"] for s in slices}
+            == {"island-a", *("endpoint/" + w for w in self.workers)},
+            "Pool collision",
+        )
+        for item in slices:
+            check_policy(item["spec"], self.controller_only and not item["spec"].get("nodeName"))
+        for name in ("classes", "local", "shared", "member-a"):
+            self.k("create", "-f", fixture / (name + ".json"), ns=None)
+
+        def pending():
+            pod = self.get("pod/member-a")
+            shared = self.get("resourceclaim/shared")
+            if not shared.get("status", {}).get("devices"):
+                return None
+            if not any(
+                c["type"] == DRIVER + "/Ready" and c["status"] == "True"
+                for c in shared["status"]["devices"][0]["conditions"]
+            ):
+                return None
+            backend = self.backend()
+            validate_claim(shared, backend, self.controller_only)
+            [name] = [
+                s["resourceClaimName"]
+                for s in pod["status"]["resourceClaimStatuses"]
+                if s["name"] == "local"
+            ]
+            local = self.get("resourceclaim", name)
+            if reservations(local) != {uid(pod)}:
+                return None
+            require(
+                not pod["spec"].get("nodeName")
+                and not local["status"].get("devices")
+                and "endpoints.json" not in backend["data"],
+                "Premature setup",
+            )
+            return local
+
+        attempt = until("Slot Ready with only A reserved and unbound", pending)
+        name = attempt["metadata"]["name"]
+        until(
+            "Waiting for driver setup timeout",
+            lambda: any(
+                e["reason"] == "FailedScheduling"
+                and "PeerTimeout" in e["message"]
+                and e["involvedObject"]["name"] == "member-a"
+                for e in self.get("events")["items"]
+            ),
+        )
+        path = (
+            f"/apis/resource.k8s.io/v1/namespaces/{WORK}/resourceclaims?watch=true&timeoutSeconds=2"
+            f"&fieldSelector=metadata.name%3D{name}&resourceVersion={attempt['metadata']['resourceVersion']}"
+        )
+        history = [
+            json.loads(line)["object"] for line in self.k("get", "--raw", path, ns=None).splitlines()
+        ]
+        require(
+            any(
+                uid(c) == uid(attempt)
+                and not reservations(c)
+                and not c.get("status", {}).get("allocation")
+                and not c.get("status", {}).get("devices")
+                for c in history
+            ),
+            "Missing unreserve after setup timeout",
+        )
+        retry = until("Checking clean same-UID NIC retry", pending)
+        require(uid(retry) == uid(attempt), "Endpoint replaced")
+        self.k("create", "-f", fixture / "member-b.json", ns=WORK)
+        self.k("wait", "--for=condition=Ready", "pod/member-a", "pod/member-b", "--timeout=100s")
+        active = self.backend()
+        routes = json.loads(active["data"]["endpoints.json"])
+        shared = self.get("resourceclaim/shared")
+        validate_claim(shared, active, self.controller_only)
+        require(
+            routes["owner"]["uid"] == uid(shared) and routes["epoch"] == epoch(active),
+            "Stale switch state",
+        )
+        members = [
+            self.check_endpoint(self.get("pod/member-" + letter), routes, shared) for letter in "ab"
+        ]
+        require(
+            {m["node"] for m in members} == self.workers and members[0]["local"] == uid(retry),
+            "Missing scheduled pair",
+        )
+        self.reject_withdrawal()
+        self.k("delete", "pod/member-a")
+        until(
+            "Confirming pair revocation with B still running",
+            lambda: "endpoints.json" not in self.backend()["data"],
+        )
+        require(
+            ready(self.get("pod/member-b")) and epoch(self.backend()) == epoch(active),
+            "Live owner disrupted",
+        )
+        self.k("delete", "pod/member-b")
+        until(
+            "Checking unprepare and slot release",
+            lambda: (
+                all(not hashes(w) for w in self.workers)
+                and record(self.backend())["state"] == "Idle"
+                and len(self.get("resourceclaims")["items"]) == 1
+            ),
+        )
+        self.k("delete", "resourceclaim/shared", "resourceclaimtemplate/local")
+        self.k("delete", "-f", fixture / "classes.json", ns=None)
+        self.stop_controller()
+        self.withdraw(slices, active, endpoints=True)
+        return {
+            "image": self.image,
+            "skipSlot": self.controller_only,
+            "members": members,
+            "epoch": epoch(active),
+            "shared": uid(shared),
+            "token": routes["token"],
+            "timeoutUnreserved": uid(attempt),
+            "revoked": True,
+            "workerFilesAfter": 0,
+            "remainingNodePools": 2,
+        }
+
     def exercise(self):
         slices, before = self.provision()
         self.restart(slices, before)
@@ -924,7 +1123,7 @@ def enable_optional_operations(cluster, workers, k):
     k("wait", "--for=condition=Ready", "nodes", "--all", "--timeout=120s")
 
 
-def validate(cluster, workers, archive, version, controller_only, collective):
+def validate(cluster, workers, archive, version, controller_only, collective, endpoints=False):
     def k(*args):
         return run("kubectl", "--context", cluster, *args, timeout=150)
 
@@ -950,6 +1149,8 @@ def validate(cluster, workers, archive, version, controller_only, collective):
         enable_optional_operations(cluster, workers, k)
     fabric = Fabric(cluster, workers, image, controller_only)
     try:
+        if endpoints:
+            return fabric.endpoints()
         return fabric.collective() if collective else fabric.exercise()
     except Exception:
         if collective:
@@ -968,7 +1169,7 @@ def validate(cluster, workers, archive, version, controller_only, collective):
         raise
 
 
-def run_cluster(cluster, workers, archive, version, controller_only=False, collective=False):
+def run_cluster(cluster, workers, archive, version, controller_only=False, collective=False, endpoints=False):
     print("Creating", cluster, file=sys.stderr, flush=True)
     run(
         "container",
@@ -997,7 +1198,7 @@ def run_cluster(cluster, workers, archive, version, controller_only=False, colle
     )
     try:
         verify_profile(cluster, workers, version, config)
-        return validate(cluster, workers, archive, version, controller_only, collective)
+        return validate(cluster, workers, archive, version, controller_only, collective, endpoints)
     finally:
         require(
             inventory("cluster", "ls")[cluster]["configuration"] == config,
@@ -1019,12 +1220,15 @@ def main():
     parser.add_argument(
         "--controller-only",
         action="store_true",
-        help="enable DRAOptionalNodeOperations in a new v1.37.0 cluster and omit node plugins",
+        help="skip the slot on v1.37.0 (with --endpoints, node plugins still serve local claims)",
     )
     parser.add_argument(
         "--collective", action="store_true", help="test the two-Pod startup barrier, timeout and retry"
     )
+    parser.add_argument("--endpoints", action="store_true", help="test per-Pod NIC and accelerator claims")
     args = parser.parse_args()
+    if args.endpoints and (args.collective or args.kubernetes_version != "v1.37.0"):
+        parser.error("--endpoints requires v1.37.0 and excludes --collective")
     if args.controller_only and args.kubernetes_version != "v1.37.0":
         parser.error("--controller-only requires Kubernetes v1.37.0")
     if args.controller_only or args.collective:
@@ -1040,7 +1244,7 @@ def main():
     with tempfile.TemporaryDirectory() as private:
         os.environ["KUBECONFIG"] = str(Path(private) / "config")
         report = run_cluster(
-            cluster, workers, args.archive, args.kubernetes_version, args.controller_only, args.collective
+            cluster, workers, args.archive, args.kubernetes_version, args.controller_only, args.collective, args.endpoints
         )
     print(json.dumps({"profile": cluster, "version": args.kubernetes_version, **report}, indent=2))
 

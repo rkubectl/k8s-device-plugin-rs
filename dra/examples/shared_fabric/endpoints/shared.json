@@ -1,0 +1,21 @@
+{
+  "apiVersion": "resource.k8s.io/v1",
+  "kind": "ResourceClaim",
+  "metadata": {
+    "name": "shared",
+    "namespace": "fabric-example"
+  },
+  "spec": {
+    "devices": {
+      "requests": [
+        {
+          "name": "fabric",
+          "exactly": {
+            "deviceClassName": "slot.fabric.example.com",
+            "count": 1
+          }
+        }
+      ]
+    }
+  }
+}

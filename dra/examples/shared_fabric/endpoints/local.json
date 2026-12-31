@@ -1,0 +1,35 @@
+{
+  "apiVersion": "resource.k8s.io/v1",
+  "kind": "ResourceClaimTemplate",
+  "metadata": {
+    "name": "local",
+    "namespace": "fabric-example"
+  },
+  "spec": {
+    "spec": {
+      "devices": {
+        "requests": [
+          {
+            "name": "nic",
+            "exactly": {
+              "deviceClassName": "nic.fabric.example.com",
+              "count": 1
+            }
+          },
+          {
+            "name": "accelerator",
+            "exactly": {
+              "deviceClassName": "accelerator.fabric.example.com",
+              "count": 1
+            }
+          }
+        ],
+        "constraints": [
+          {
+            "matchAttribute": "fabric.example.com/locality"
+          }
+        ]
+      }
+    }
+  }
+}

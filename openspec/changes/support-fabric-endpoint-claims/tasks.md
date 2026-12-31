@@ -14,13 +14,13 @@
 
 ## 3. Reference driver · 8te9.3 · #10
 
-- [ ] 3.1 Document the two-claim topology, same-driver pool and writer rules, and backend responsibilities. Test independent publication and cleanup and rejection of colliding inventory.
-- [ ] 3.2 Add two Pods and per-Pod templates with a matching NIC and accelerator. Test claim resolution and owner, reservation, device and node evidence with missing, ambiguous and replaced endpoints.
-- [ ] 3.3 Program a fenced pair in the simulator. Test partial confirmation, lost replies, a changed plan during status conflict, failure between the two writes and same-UID reacquisition. Verify no premature success or stale access.
-- [ ] 3.4 Exercise required-node and controller-only slot modes with local NIC preparation. Verify offline-worker recovery, independent peer isolation and confirmed revocation. Document the fixture and limits.
+- [x] 3.1 Document the two-claim topology, same-driver pool and writer rules, and backend responsibilities. Test independent publication and cleanup and rejection of colliding inventory.
+- [x] 3.2 Add two Pods and per-Pod templates with a matching NIC and accelerator. Test claim resolution and owner, reservation, device and node evidence with missing, ambiguous and replaced endpoints.
+- [x] 3.3 Program a fenced pair in the simulator. Test partial confirmation, lost replies, a changed plan during status conflict, failure between the two writes and same-UID reacquisition. Verify no premature success or stale access.
+- [x] 3.4 Exercise required-node and controller-only slot modes with local NIC preparation. Verify offline-worker recovery, independent peer isolation and confirmed revocation. Document the fixture and limits.
 
 ## 4. Integration evidence · 8te9.3 · #10
 
-- [ ] 4.1 Use the real scheduler to verify slot Ready before both NICs, delayed arrival, both NIC conditions before successful completion, timeout, unreserve and retry. Record 1.37 results and run the 1.38 compatibility path with 1.37 bindings.
-- [ ] 4.2 On an isolated native arm64 1.37 two-worker cluster with Rosetta disabled, verify actual preparation, teardown, no stale grants, guarded withdrawal and host restoration. Record versioned evidence separately from simulated and control-plane results.
+- [x] 4.1 Use the real scheduler to verify slot Ready before both NICs, delayed arrival, both NIC conditions before successful completion, timeout, unreserve and retry. Record 1.37 results and run the 1.38 compatibility path with 1.37 bindings.
+- [x] 4.2 On an isolated native arm64 1.37 two-worker cluster with Rosetta disabled, verify actual preparation, teardown, no stale grants, guarded withdrawal and host restoration. Record versioned evidence separately from simulated and control-plane results.
 - [ ] 4.3 Check formatting, both Clippy passes, schema and isolated consumer tests, strict OpenSpec validation, real NATS TLS handoff and persistent recovery, and green CI on the candidate commit. Record compatibility and remaining limits before a release decision.

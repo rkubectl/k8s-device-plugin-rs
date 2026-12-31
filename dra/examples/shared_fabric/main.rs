@@ -29,6 +29,7 @@ use backend::island;
 
 mod backend;
 mod collective;
+mod endpoints;
 mod node;
 
 const DRIVER: &str = "fabric.example.com";
@@ -57,6 +58,7 @@ fn fabric(operations: NodeOperations) -> io::Result<FabricSlot> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Deployment {
     Single,
+    Endpoints(NodeOperations),
     Multi,
     MultiNamespace,
 }
@@ -70,7 +72,9 @@ struct Layout {
 impl Layout {
     fn new(deployment: Deployment, operations: NodeOperations) -> io::Result<Self> {
         match deployment {
-            Deployment::Single => Self::configured(&[SINGLE], WRITER, operations),
+            Deployment::Single | Deployment::Endpoints(_) => {
+                Self::configured(&[SINGLE], WRITER, operations)
+            }
             Deployment::Multi => Self::configured(&PAIR, MULTI_WRITER, operations),
             Deployment::MultiNamespace => {
                 let mut layout = Self::configured(&PAIR, MULTI_WRITER, operations)?;
@@ -187,8 +191,17 @@ async fn controller(
             loop {
                 if let Err(error) = layout.reconcile(&client).await {
                     tracing::warn!(%error, "fabric reconciliation failed");
+                } else if let Deployment::Endpoints(_) = deployment {
+                    let slot = layout.pool.slot(SLOT).ok_or_else(|| io::Error::other("missing slot"))?;
+                    if let Err(error) = endpoints::reconcile(&client, slot).await {
+                        tracing::warn!(%error, "endpoint reconciliation failed");
+                    }
                 }
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                let interval = match deployment {
+                    Deployment::Endpoints(_) => Duration::from_millis(250),
+                    _ => Duration::from_secs(2),
+                };
+                tokio::time::sleep(interval).await;
             }
         } => result,
     }
@@ -209,9 +222,19 @@ async fn main() -> io::Result<()> {
     }
     let deployment = match (args.next().as_deref(), args.next()) {
         (None, None) => Deployment::Single,
+        (Some("--endpoints"), None) => {
+            Deployment::Endpoints(if role.as_deref() == Some("controller-only") {
+                NodeOperations::SkipAll
+            } else {
+                NodeOperations::Required
+            })
+        }
+        (Some("--endpoints-skip-slot"), None) if role.as_deref() == Some("node") => {
+            Deployment::Endpoints(NodeOperations::SkipAll)
+        }
         (Some("--multi"), None) => Deployment::Multi,
         (Some("--multi-namespace"), None) => Deployment::MultiNamespace,
-        _ => return Err(io::Error::other("expected --multi or --multi-namespace")),
+        _ => return Err(io::Error::other("unknown deployment mode")),
     };
     let client = kube::Client::try_default()
         .await

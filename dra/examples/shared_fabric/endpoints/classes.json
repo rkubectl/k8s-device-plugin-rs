@@ -1,0 +1,54 @@
+{
+  "apiVersion": "resource.k8s.io/v1",
+  "kind": "DeviceClassList",
+  "items": [
+    {
+      "apiVersion": "resource.k8s.io/v1",
+      "kind": "DeviceClass",
+      "metadata": {
+        "name": "slot.fabric.example.com"
+      },
+      "spec": {
+        "selectors": [
+          {
+            "cel": {
+              "expression": "device.driver == \"fabric.example.com\" && !(\"kind\" in device.attributes[\"fabric.example.com\"])"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "resource.k8s.io/v1",
+      "kind": "DeviceClass",
+      "metadata": {
+        "name": "nic.fabric.example.com"
+      },
+      "spec": {
+        "selectors": [
+          {
+            "cel": {
+              "expression": "device.driver == \"fabric.example.com\" && \"kind\" in device.attributes[\"fabric.example.com\"] && device.attributes[\"fabric.example.com\"].kind == \"nic\""
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "resource.k8s.io/v1",
+      "kind": "DeviceClass",
+      "metadata": {
+        "name": "accelerator.fabric.example.com"
+      },
+      "spec": {
+        "selectors": [
+          {
+            "cel": {
+              "expression": "device.driver == \"fabric.example.com\" && \"kind\" in device.attributes[\"fabric.example.com\"] && device.attributes[\"fabric.example.com\"].kind == \"accelerator\""
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

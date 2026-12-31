@@ -27,6 +27,8 @@ reconciliation with a real broker and a mock Kubernetes API.
 For real cross-worker messaging in either node mode, use the separate
 [Kubernetes NATS example](../nats_fabric/README.md) in a fresh cluster.
 
+See the [two-claim endpoint example](endpoints/README.md) for one shared slot and a NIC and accelerator per Pod.
+
 ## Kubernetes 1.38 API check
 
 The [weekly compatibility workflow](../../../.github/workflows/kubernetes-1.38.yml)

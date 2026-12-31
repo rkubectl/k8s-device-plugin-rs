@@ -433,6 +433,37 @@ workload still allow independent startup.
 
 ## Cluster validation
 
+### Shared slot with per-Pod endpoints on Kubernetes 1.37.0
+
+On 2026-12-31 the [endpoint fixture](../dra/examples/shared_fabric/endpoints/README.md)
+ran twice on isolated native arm64 clusters. See the [versioned evidence](validation/8te9-2026-12-31.json)
+for source hashes, image, claims, Pod UIDs, nodes, epochs and files.
+
+- **Scheduler and kubelets on 1.37.0.** In each run the slot became Ready
+  with one Pod unbound. Its NIC timed out, Kubernetes removed the reservation
+  and allocation, and the same generated claim UID retried. After submitting
+  the second Pod both consumers ran on different workers with a common
+  programming token. Both received local NIC and accelerator metadata.
+  Only the required-slot run mounted shared metadata. The other enabled
+  DRAOptionalNodeOperations and skipped the slot alone.
+- **Teardown.** Occupied withdrawal failed. Removing A revoked the pair
+  while B stayed Ready in the original epoch. Removing B left no worker
+  CDI files or journals and an idle backend. Guarded cluster withdrawal
+  preserved both node pools. The private profiles were deleted. Existing
+  profiles and the builder stayed native with Rosetta disabled and returned
+  to their stopped states. The host context and image inventory matched.
+- **Control plane on 1.38.0.** With 1.37 bindings the weekly fixture runs
+  separate API server, scheduler, controller manager and etcd processes.
+  It also interrupts confirmation and status publication, verifies the first
+  success alone cannot authorize preparation and tests stale work after
+  same-UID slot reacquisition. Its Nodes are synthetic.
+- **Simulations and traffic.** The ConfigMap simulates an atomic switch.
+  The independent switch and worker recovery tests check peer isolation,
+  stale completion, offline cleanup and effective revocation. NATS 2.15.4
+  passed TLS handoff on both schemas and persistent recovery on 1.38 envtest.
+  These checks do not qualify hardware or establish traffic isolation for
+  the endpoint example. Full 1.38 worker replay remains separate.
+
 ### Shared fabric modes on Kubernetes 1.37.0
 
 On 2026-12-19 the [two-worker runner](../dra/examples/shared_fabric/README.md#repeatable-two-worker-test)

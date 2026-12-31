@@ -1,0 +1,127 @@
+{
+  "date": "2026-12-31",
+  "issue": 10,
+  "base": "fa6420d",
+  "schema": "1.37",
+  "build": {
+    "dockerfile": "dra/examples/nats_fabric/Dockerfile",
+    "platform": "linux/arm64",
+    "sourceSha256": {
+      "dra/examples/shared_fabric/main.rs": "fd95dad52c92c1fc97d7cec2f9d4ec63aaa22f46ec61bc5577f13b684e318ea1",
+      "dra/examples/shared_fabric/endpoints.rs": "d293744af505bb52988dbc3707a58c397578eeca1794d7295f40e68cfabe0146",
+      "dra/examples/shared_fabric/endpoints/plan.rs": "107af6d2426671699c523b5725ad2683dff09e48383d609cf854e2a121d7681e",
+      "dra/examples/shared_fabric/node.rs": "a24dcaacd429c4dd9ec2b4fe2811d49c9e00d7ca4c570dd569bc48bb5c82dece",
+      "dra/examples/shared_fabric/backend.rs": "a883daddf55aed78b9969e97eef49a3d2b8b72560a9c8ceaf92b444dd8dcfa89",
+      "dra-controller/src/device_status.rs": "0b75db03dec256e6e96762e4e1a80ef50fd6af5c6103feb91ecd81854da10603",
+      "Cargo.lock": "f1a0a462fa4f2cdd4d4947126cd07b88dbb8c07971437c52a88379e072301595"
+    },
+    "archiveSha256": "03c51de00e4cabf3590449ca3b9bb4198a8583e21d4abbe6032bb7f6e97c93eb"
+  },
+  "native": {
+    "container": "1.8.0",
+    "rosetta": false,
+    "realKubelets": true,
+    "profilesRemoved": true,
+    "restored": [
+      "profile inventory",
+      "builder state",
+      "machines",
+      "runtime properties",
+      "image names and digests",
+      "bundled cluster checksums",
+      "selected context"
+    ],
+    "runs": [
+      {
+        "profile": "dra-fab-3dc15cd179",
+        "version": "v1.37.0",
+        "image": "sha256:f42ffb17ef42edff2957c19efe210b48e2ab18d237204db56894046da5692ba9",
+        "skipSlot": false,
+        "members": [
+          {
+            "pod": "8a22ffe0-452e-4195-a240-8d2a0ee043d6",
+            "node": "dra-fab-3dc15cd179-worker-2",
+            "local": "de1a96d6-216a-4351-97e4-3b8c07f70c53",
+            "files": [
+              "dra-device-metadata/170b38e7-45c5-4d0a-8c56-44e89eb96313/journal.json",
+              "dra-device-metadata/de1a96d6-216a-4351-97e4-3b8c07f70c53/journal.json",
+              "fabric.example.com_metadata_170b38e7-45c5-4d0a-8c56-44e89eb96313_fabric.json",
+              "fabric.example.com_metadata_de1a96d6-216a-4351-97e4-3b8c07f70c53_accelerator.json",
+              "fabric.example.com_metadata_de1a96d6-216a-4351-97e4-3b8c07f70c53_nic.json"
+            ]
+          },
+          {
+            "pod": "5eb03e1d-d8a8-41c6-9327-996c804c455a",
+            "node": "dra-fab-3dc15cd179-worker-1",
+            "local": "45856865-b630-4e1a-ba8b-0dec8b0442a7",
+            "files": [
+              "dra-device-metadata/170b38e7-45c5-4d0a-8c56-44e89eb96313/journal.json",
+              "dra-device-metadata/45856865-b630-4e1a-ba8b-0dec8b0442a7/journal.json",
+              "fabric.example.com_metadata_170b38e7-45c5-4d0a-8c56-44e89eb96313_fabric.json",
+              "fabric.example.com_metadata_45856865-b630-4e1a-ba8b-0dec8b0442a7_accelerator.json",
+              "fabric.example.com_metadata_45856865-b630-4e1a-ba8b-0dec8b0442a7_nic.json"
+            ]
+          }
+        ],
+        "epoch": "1aa64cd3-7934-4a77-a277-2b8224655f21:1",
+        "shared": "170b38e7-45c5-4d0a-8c56-44e89eb96313",
+        "token": "1aa64cd3-7934-4a77-a277-2b8224655f21:1/728",
+        "timeoutUnreserved": "de1a96d6-216a-4351-97e4-3b8c07f70c53",
+        "revoked": true,
+        "workerFilesAfter": 0,
+        "remainingNodePools": 2
+      },
+      {
+        "profile": "dra-fab-2aefb19fac",
+        "version": "v1.37.0",
+        "image": "sha256:f42ffb17ef42edff2957c19efe210b48e2ab18d237204db56894046da5692ba9",
+        "skipSlot": true,
+        "members": [
+          {
+            "pod": "8052db95-29fa-4a8c-b130-4a7cbecd194f",
+            "node": "dra-fab-2aefb19fac-worker-1",
+            "local": "5da90c4f-0556-4e51-88c2-3b27e64bfdc8",
+            "files": [
+              "dra-device-metadata/5da90c4f-0556-4e51-88c2-3b27e64bfdc8/journal.json",
+              "fabric.example.com_metadata_5da90c4f-0556-4e51-88c2-3b27e64bfdc8_accelerator.json",
+              "fabric.example.com_metadata_5da90c4f-0556-4e51-88c2-3b27e64bfdc8_nic.json"
+            ]
+          },
+          {
+            "pod": "d5827fb6-a7b5-4f5b-b9bb-c1fac7e3de52",
+            "node": "dra-fab-2aefb19fac-worker-2",
+            "local": "0bee7a4f-65fc-4707-9269-58726935c88c",
+            "files": [
+              "dra-device-metadata/0bee7a4f-65fc-4707-9269-58726935c88c/journal.json",
+              "fabric.example.com_metadata_0bee7a4f-65fc-4707-9269-58726935c88c_accelerator.json",
+              "fabric.example.com_metadata_0bee7a4f-65fc-4707-9269-58726935c88c_nic.json"
+            ]
+          }
+        ],
+        "epoch": "d797df9d-15b2-442b-9616-3f0784f6a106:1",
+        "shared": "e9687a7e-5a42-4a66-a989-76015fbaad54",
+        "token": "d797df9d-15b2-442b-9616-3f0784f6a106:1/910",
+        "timeoutUnreserved": "5da90c4f-0556-4e51-88c2-3b27e64bfdc8",
+        "revoked": true,
+        "workerFilesAfter": 0,
+        "remainingNodePools": 2
+      }
+    ]
+  },
+  "controlPlane": {
+    "version": "v1.38.0",
+    "platform": "darwin/arm64",
+    "realKubelets": false,
+    "test": "tests::apiserver::kubernetes_1_38",
+    "result": "passed"
+  },
+  "simulator": {
+    "backend": "ConfigMap",
+    "hardware": false,
+    "traffic": false
+  },
+  "nats": {
+    "version": "2.15.4",
+    "scope": "Independent TLS handoff on 1.36 and 1.37 schemas and durable handoff on 1.38 envtest with 1.37 bindings"
+  }
+}

@@ -12,6 +12,7 @@ use super::*;
 
 pub(super) const SYSTEM: &str = "fabric-system";
 const KEY: &str = "slot.json";
+pub(super) const ROUTES: &str = "endpoints.json";
 const BACKEND_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy)]
@@ -138,6 +139,11 @@ impl<'a> Backend<'a> {
     // against a later revision. The owner and counter are part of that snapshot.
     pub(super) async fn commit(mut self, state: State) -> io::Result<()> {
         self.slot.validate_state(&state)?;
+        // Revocation is atomic with loss of slot ownership, even if both
+        // workers are offline or the controller lost the programming reply.
+        if state == State::Idle && self.binding.name == SINGLE.name {
+            self.map.data.get_or_insert_default().remove(ROUTES);
+        }
         self.record.state = state;
         let data = json::to_string(&self.record).map_err(io::Error::other)?;
         self.map

@@ -19,6 +19,7 @@ use envtest::private_dir;
 #[path = "envtest.rs"]
 mod envtest;
 
+mod endpoints;
 mod multi;
 mod restart;
 
@@ -68,7 +69,7 @@ async fn kubernetes_1_38() -> Result<()> {
     )?;
     let mut scheduler = Server::component(&assets, path, "kube-scheduler", &[])?;
     tokio::select! {
-        result = time::timeout(Duration::from_secs(180), exercise(&plane.client, path)) => result?,
+        result = time::timeout(Duration::from_secs(240), exercise(&plane.client, path)) => result?,
         result = async {
             loop {
                 time::sleep(Duration::from_millis(250)).await;
@@ -157,6 +158,7 @@ async fn exercise(client: &kube::Client, dir: &Utf8Path) -> Result<()> {
         lifecycle(client, mode, dir).await?;
         Box::pin(multi::exercise(client, mode)).await?;
     }
+    Box::pin(endpoints::exercise(client)).await?;
     Ok(())
 }
 
@@ -460,7 +462,7 @@ async fn await_deallocation(
     // The same Pod may have been scheduled again before the next GET.
     // Require an intervening deallocation with the failed marker cleared.
     let params = api::WatchParams::default()
-        .fields("metadata.name=shared")
+        .fields(&format!("metadata.name={}", rejected.name_any()))
         .disable_bookmarks()
         .timeout(25);
     let events = client

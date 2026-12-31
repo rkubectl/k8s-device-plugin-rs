@@ -1,0 +1,52 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: observe-endpoints
+  namespace: fabric-example
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    resourceNames: [member-a, member-b]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: observe-endpoints
+  namespace: fabric-example
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: observe-endpoints
+subjects:
+  - kind: ServiceAccount
+    name: controller
+    namespace: fabric-system
+  - kind: ServiceAccount
+    name: node
+    namespace: fabric-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: publish-endpoints
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get]
+  - apiGroups: [resource.k8s.io]
+    resources: [resourceslices]
+    verbs: [list, create, update, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: publish-endpoints
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: publish-endpoints
+subjects:
+  - kind: ServiceAccount
+    name: node
+    namespace: fabric-system

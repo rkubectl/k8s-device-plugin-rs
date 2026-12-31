@@ -179,6 +179,8 @@ pub enum ClaimDeviceStatusError {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ClaimDeviceConditionError {
+    #[error("claim revision changed since endpoint observation")]
+    RevisionChanged,
     #[error("condition type {0:?} occurs more than once in the edit or stored conditions")]
     DuplicateType(String),
     #[error(transparent)]
@@ -329,6 +331,37 @@ impl ClaimDeviceStatusPublisher {
         upsert: &[metav1::Condition],
         remove: &[&str],
     ) -> Result<ClaimDeviceStatusPublishOutcome, ClaimDeviceConditionError> {
+        self.edit_conditions(claim, key, upsert, remove, None).await
+    }
+
+    /// Edit conditions only on the exact claim revision used to compute a plan.
+    /// Reobserve the whole plan on conflict. Like [`Self::publish_conditions`],
+    /// an empty edit is a no-op.
+    ///
+    /// # Errors
+    /// Returns [`ClaimDeviceConditionError::RevisionChanged`] if any read,
+    /// including a conflict retry, no longer matches. Other errors are as for
+    /// [`Self::publish_conditions`].
+    pub async fn publish_conditions_at_version(
+        &self,
+        claim: &ClaimRef,
+        version: &str,
+        key: &ClaimDeviceStatusKey,
+        upsert: &[metav1::Condition],
+        remove: &[&str],
+    ) -> Result<ClaimDeviceStatusPublishOutcome, ClaimDeviceConditionError> {
+        self.edit_conditions(claim, key, upsert, remove, Some(version))
+            .await
+    }
+
+    async fn edit_conditions(
+        &self,
+        claim: &ClaimRef,
+        key: &ClaimDeviceStatusKey,
+        upsert: &[metav1::Condition],
+        remove: &[&str],
+        version: Option<&str>,
+    ) -> Result<ClaimDeviceStatusPublishOutcome, ClaimDeviceConditionError> {
         if upsert.is_empty() && remove.is_empty() {
             return Ok(ClaimDeviceStatusPublishOutcome::Unchanged);
         }
@@ -342,6 +375,12 @@ impl ClaimDeviceStatusPublisher {
                 .chain(remove.iter().copied()),
         )?;
         self.update_claim(claim, |resource_claim| {
+            if let Some(expected) = version
+                && (expected.is_empty()
+                    || resource_claim.metadata().resource_version.as_deref() != Some(expected))
+            {
+                return Err(ClaimDeviceConditionError::RevisionChanged);
+            }
             self.validate_allocations(claim, resource_claim, [key])?;
             let devices = resource_claim.device_statuses().unwrap_or_default();
             let mut targets = devices.iter().enumerate().filter(|(_, status)| {

@@ -2,7 +2,7 @@
 
 ## Shared fabric and node-local endpoints (2026-12-30)
 
-The next consumer milestone is [#10](https://github.com/rkubectl/k8s-device-plugin-rs/issues/10).
+The [two-worker endpoint example](../../dra/examples/shared_fabric/endpoints/README.md) implements [#10](https://github.com/rkubectl/k8s-device-plugin-rs/issues/10).
 Two Pods share an island and address block. Each also requests a local NIC
 and accelerator. One controller must see both endpoints before binding.
 The [proposal](../../openspec/changes/support-fabric-endpoint-claims/proposal.md),
@@ -21,8 +21,7 @@ namespace policy is sufficient for the first deployment example.
 | 4 | [#11](https://github.com/rkubectl/k8s-device-plugin-rs/issues/11) · `c3yr` · Opt into all namespaces | Prove safe retirement under namespace churn and late allocations before offering the option. |
 | 5 | [#13](https://github.com/rkubectl/k8s-device-plugin-rs/issues/13) · `gf2o` · Discover PodGroup reservations | Reuse the [gated workload fixture](../dra-workload-claims.md) after direct reservation discovery works. |
 
-Start with #14 because it benefits independent drivers. #12 can proceed
-independently. Both feed #10. Use the same driver with distinct cluster
+The [1.37 and 1.38 checks](../dra-design.md#shared-slot-with-per-pod-endpoints-on-kubernetes-1370) exercise #10 with the #12 and #14 APIs. Use the same driver with distinct cluster
 and node pool names and a stable cluster writer. Keep the shared claim
 exclusive to one slot. Use [binding conditions](../dra-binding-conditions.md)
 on each NIC for collective programming, leaving slot readiness independent

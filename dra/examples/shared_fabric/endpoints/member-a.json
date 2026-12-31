@@ -1,0 +1,61 @@
+{
+  "apiVersion": "v1",
+  "kind": "Pod",
+  "metadata": {
+    "name": "member-a",
+    "namespace": "fabric-example",
+    "labels": {
+      "app": "fabric-endpoint"
+    }
+  },
+  "spec": {
+    "automountServiceAccountToken": false,
+    "restartPolicy": "Never",
+    "terminationGracePeriodSeconds": 1,
+    "affinity": {
+      "podAntiAffinity": {
+        "requiredDuringSchedulingIgnoredDuringExecution": [
+          {
+            "labelSelector": {
+              "matchLabels": {
+                "app": "fabric-endpoint"
+              }
+            },
+            "topologyKey": "kubernetes.io/hostname"
+          }
+        ]
+      }
+    },
+    "resourceClaims": [
+      {
+        "name": "fabric",
+        "resourceClaimName": "shared"
+      },
+      {
+        "name": "local",
+        "resourceClaimTemplateName": "local"
+      }
+    ],
+    "containers": [
+      {
+        "name": "participant",
+        "image": "busybox:1.37",
+        "command": [
+          "sh",
+          "-ec",
+          "find /var/run/kubernetes.io/dra-device-attributes -type f -exec cat {} \\; ; exec sleep 86400"
+        ],
+        "resources": {
+          "claims": [
+            {
+              "name": "fabric"
+            },
+            {
+              "name": "local"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

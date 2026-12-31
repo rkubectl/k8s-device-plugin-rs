@@ -16,11 +16,29 @@ use super::*;
 
 struct Endpoint {
     layout: Layout,
+    worker: Option<String>,
     client: kube::Client,
 }
 
 impl Endpoint {
     async fn attach(&self, resolved: &ResolvedClaim) -> Result<Vec<PreparedDevice>, PrepareError> {
+        if let Some(worker) = &self.worker
+            && resolved.claim.name != "shared"
+        {
+            let slot = self
+                .layout
+                .pool
+                .slot(SLOT)
+                .ok_or_else(|| PrepareError::DeviceUnavailable("missing slot".into()))?;
+            endpoints::authorize(&self.client, slot, worker, resolved)
+                .await
+                .map_err(|e| PrepareError::DeviceUnavailable(e.to_string()))?;
+            return Ok(resolved
+                .devices
+                .iter()
+                .map(|d| PreparedDevice::new(d.pool_name.clone(), d.device_name.clone()))
+                .collect());
+        }
         let active = self
             .layout
             .pool
@@ -61,12 +79,20 @@ pub(super) fn service(
     options: DeviceMetadataOptions,
     deployment: Deployment,
 ) -> io::Result<DraPluginService> {
+    let (worker, operations) = match deployment {
+        Deployment::Endpoints(operations) => (
+            Some(env::var("NODE_NAME").map_err(io::Error::other)?),
+            operations,
+        ),
+        _ => (None, NodeOperations::Required),
+    };
     let resolver = ClaimResolver::new(client.clone(), driver.clone());
     DraPluginService::new(
         resolver,
         Endpoint {
             client,
-            layout: Layout::new(deployment, NodeOperations::Required)?,
+            worker,
+            layout: Layout::new(deployment, operations)?,
         },
     )
     .with_device_metadata(driver, options)
@@ -76,8 +102,12 @@ pub(super) async fn run(client: kube::Client, deployment: Deployment) -> io::Res
     let driver = DRIVER.parse::<DriverName>().map_err(io::Error::other)?;
     let directory = Utf8Path::new(dra::KUBELET_PLUGINS_PATH).join(DRIVER);
     let registration = DraRegistrationServer::new(&driver, directory.join("plugin.sock"));
-    // The deployment mounts the three host directories. Only the controller
-    // publishes inventory, so this process needs no ResourceSlice permissions.
+    let publication = if matches!(deployment, Deployment::Endpoints(_)) {
+        let node = env::var("NODE_NAME").map_err(io::Error::other)?;
+        Some(endpoints::Local::new(&node)?.publisher(client.clone(), &node)?)
+    } else {
+        None
+    };
     let plugin = service(
         client,
         driver.clone(),
@@ -88,6 +118,13 @@ pub(super) async fn run(client: kube::Client, deployment: Deployment) -> io::Res
     .await?;
     let registrar = registration.spawn().await?;
     let result = tokio::select! {
+        () = async {
+            if let Some(publisher) = publication {
+                publisher.run(None).await;
+            } else {
+                std::future::pending().await
+            }
+        } => return Err(io::Error::other("node publication stopped")),
         result = plugin => result,
         result = registrar => result,
     };

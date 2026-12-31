@@ -1,3 +1,5 @@
+use k8s_device_plugin_test::kube_mock::respond;
+
 use super::*;
 
 fn condition(name: &str) -> metav1::Condition {
@@ -299,6 +301,38 @@ async fn stops_after_three_conflicts() {
     assert!(matches!(
         publisher.publish_conditions(&claim_ref(), &status().key(), &[attached_condition()], &[]).await,
         Err(ClaimDeviceConditionError::Status(ClaimDeviceStatusError::Kubernetes(kube::Error::Api(error)))) if error.code == 409
+    ));
+    responder.await.unwrap();
+}
+
+#[tokio::test]
+async fn stale_plan_cannot_retry_against_the_same_uid_and_device() {
+    let (client, mut handle) = mock_kube_client();
+    let publisher = ClaimDeviceStatusPublisher::new(client, DRIVER.parse().unwrap());
+    let responder = tokio::spawn(async move {
+        let mut claim = allocated_claim(json::Value::Null);
+        respond(&mut handle, 200, &claim).await;
+        let (request, send) = handle.next_request().await.unwrap();
+        assert_eq!(
+            read_patch(request).await["metadata"]["resourceVersion"],
+            "1"
+        );
+        send.send_response(conflict_response());
+        claim["metadata"]["resourceVersion"] = json::json!("3");
+        respond(&mut handle, 200, &claim).await;
+    });
+    let result = publisher
+        .publish_conditions_at_version(
+            &claim_ref(),
+            "1",
+            &status().key(),
+            &[condition("Programmed")],
+            &[],
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(ClaimDeviceConditionError::RevisionChanged)
     ));
     responder.await.unwrap();
 }
