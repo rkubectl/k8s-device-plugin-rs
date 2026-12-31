@@ -28,12 +28,30 @@ on each NIC for collective programming, leaving slot readiness independent
 of Pod arrival. Node preparation follows binding. Application-level
 collective startup remains a separate, optional step.
 
-**Release decision.** Assess an additive crates.io release after the first
-three items. Require a documented external consumer, both schema builds,
-the two-Pod proof on 1.37, green CI and the regular 1.38 checks on the
-candidate. Review source compatibility and package contents before choosing
-a version. Neither wider tenancy nor gated group discovery blocks that
-decision. Record simulator, scheduler, kubelet and broker results separately.
+### Release readiness on 2026-12-31
+
+Recommend **0.11.4** for the first three items. Candidate
+[`56ae042`](https://github.com/rkubectl/k8s-device-plugin-rs/commit/56ae04237fa460c8ac668b21ac6b82e14a61bd02)
+passed [14 CI jobs](https://github.com/rkubectl/k8s-device-plugin-rs/actions/runs/52940602723)
+and [both regular Kubernetes 1.38 checks](https://github.com/rkubectl/k8s-device-plugin-rs/actions/runs/52940602619).
+See the [worker and control-plane evidence](../validation/8te9-2026-12-31.json)
+and the [external consumer checks](../../dra/hack/check-consumer-schemas.sh).
+
+Compared with 0.11.3, the controller adds by-type condition edits, a
+revision-checked variant and a new non-exhaustive error. Fabric adds
+explicit multi-claim and candidate observations. Existing method signatures,
+bound-only defaults, single-device slot checks and status replacement
+semantics remain intact. The runtime and facade re-export the new error.
+The schema choices, Rust minimum, kubelet pin and workspace h2 override
+stay unchanged. Consumers using the new APIs should require at least
+0.11.4 once available.
+
+A clean-clone package listing covered ten public crates and included the
+endpoint source, manifests and tests. The patch dry run advances all ten
+together, including six unchanged crates. No version, tag or registry
+change was made. Run the tag-first release and verify the versioned
+packages separately when authorized. Wider tenancy, PodGroup discovery,
+full 1.38 worker replay and physical qualification remain separate.
 
 ### Independent policy work
 

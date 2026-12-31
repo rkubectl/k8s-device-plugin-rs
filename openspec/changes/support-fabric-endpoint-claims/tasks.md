@@ -23,4 +23,4 @@
 
 - [x] 4.1 Use the real scheduler to verify slot Ready before both NICs, delayed arrival, both NIC conditions before successful completion, timeout, unreserve and retry. Record 1.37 results and run the 1.38 compatibility path with 1.37 bindings.
 - [x] 4.2 On an isolated native arm64 1.37 two-worker cluster with Rosetta disabled, verify actual preparation, teardown, no stale grants, guarded withdrawal and host restoration. Record versioned evidence separately from simulated and control-plane results.
-- [ ] 4.3 Check formatting, both Clippy passes, schema and isolated consumer tests, strict OpenSpec validation, real NATS TLS handoff and persistent recovery, and green CI on the candidate commit. Record compatibility and remaining limits before a release decision.
+- [x] 4.3 Check formatting, both Clippy passes, schema and isolated consumer tests, strict OpenSpec validation, real NATS TLS handoff and persistent recovery, and green CI on the candidate commit. Record compatibility and remaining limits before a release decision.
