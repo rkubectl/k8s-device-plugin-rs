@@ -5,6 +5,8 @@ use tokio::process::Command;
 
 use super::*;
 
+mod tenants;
+
 const SYSTEM: &str = "fabric-system";
 const A: &str = "fabric-a";
 const B: &str = "fabric-b";
@@ -56,8 +58,15 @@ impl Cluster {
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
 
+    fn uses_second_namespace(&self) -> bool {
+        matches!(
+            self.deployment,
+            Deployment::MultiNamespace | Deployment::AllNamespaces
+        )
+    }
+
     fn namespace(&self, workload: &str) -> &'static str {
-        if self.deployment == Deployment::MultiNamespace && workload != A {
+        if self.uses_second_namespace() && workload != A {
             OTHER_NAMESPACE
         } else {
             NAMESPACE
@@ -65,7 +74,7 @@ impl Cluster {
     }
 
     fn claim_name<'a>(&self, workload: &'a str) -> &'a str {
-        if self.deployment == Deployment::MultiNamespace && workload == B {
+        if self.uses_second_namespace() && workload == B {
             A
         } else {
             workload
@@ -80,7 +89,7 @@ impl Cluster {
             "/examples/shared_fabric/multi/workload.sh"
         ))
         .args([&self.mode, suffix])
-        .args((self.deployment == Deployment::MultiNamespace).then_some("--multi-namespace"))
+        .args(self.uses_second_namespace().then_some("--multi-namespace"))
         .kill_on_drop(true)
         .output()
         .await
@@ -326,8 +335,18 @@ impl Cluster {
             "clusterrole/fabric-example-publisher",
             "clusterrolebinding/fabric-example-publisher",
         ];
-        if deployment == Deployment::MultiNamespace {
+        if cluster.uses_second_namespace() {
             resources.push("namespace/fabric-second");
+        }
+        if deployment == Deployment::AllNamespaces {
+            resources.extend([
+                "clusterrole/fabric-attach",
+                "clusterrolebinding/fabric-attach",
+                "clusterrole/fabric-retirement",
+                "clusterrolebinding/fabric-retirement",
+                "validatingadmissionpolicy/fabric-retirement",
+                "validatingadmissionpolicybinding/fabric-retirement",
+            ]);
         }
         for resource in resources {
             assert!(
@@ -347,7 +366,9 @@ impl Cluster {
             .kubectl(&["create", "namespace", SYSTEM, "--save-config"])
             .await;
         cluster.kubectl(&["create", "-f", "backend.yaml"]).await;
-        let overlay = if deployment == Deployment::MultiNamespace {
+        let overlay = if deployment == Deployment::AllNamespaces {
+            format!("all-namespaces/{}", cluster.mode)
+        } else if deployment == Deployment::MultiNamespace {
             format!("namespaces/{}", cluster.mode)
         } else {
             cluster.mode.clone()

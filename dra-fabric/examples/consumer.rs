@@ -12,6 +12,7 @@ use k8s_device_plugin_dra_controller::ClusterAccess;
 use k8s_device_plugin_dra_controller::NodeOperations;
 use k8s_device_plugin_dra_core::ClaimPreparer;
 use k8s_device_plugin_dra_core::ClaimRef;
+use k8s_device_plugin_dra_core::DeviceName;
 use k8s_device_plugin_dra_core::PrepareError;
 use k8s_device_plugin_dra_core::PreparedDevice;
 use k8s_device_plugin_dra_core::ResolvedClaim;
@@ -41,6 +42,34 @@ pub fn slot(mode: NodeOperations) -> io::Result<FabricSlot> {
         "fabric",
         mode,
     )
+}
+
+/// Separate installation with a dedicated writer for the complete two-slot pool.
+/// Keep the external allocation barrier in force until inventory removal is verified.
+pub async fn retire_cluster_pool(
+    client: &kube::Client,
+    devices: &BTreeMap<DeviceName, Device>,
+    verify_exclusion: impl AsyncFnMut() -> io::Result<()>,
+) -> io::Result<()> {
+    // Derive the expected inventory from configuration, never from a backend list.
+    let pool = FabricPool::for_all_namespaces(
+        DRIVER.parse().map_err(io::Error::other)?,
+        POOL.parse().map_err(io::Error::other)?,
+        [
+            DEVICE.parse().map_err(io::Error::other)?,
+            "slot-1".parse().map_err(io::Error::other)?,
+        ],
+        "fabric",
+        NodeOperations::Required,
+    )?;
+    // The borrowed map pins the simulated devices for both reads.
+    pool.retire_all_namespaces(client, "island-a-writer", verify_exclusion, async || {
+        Ok(devices
+            .iter()
+            .map(|(name, device)| (name.clone(), device.read()))
+            .collect())
+    })
+    .await
 }
 
 // This record is the entire simulated device. Its version advances on every
@@ -244,6 +273,18 @@ impl ClaimPreparer for Worker {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> io::Result<()> {
     exercise(slot(NodeOperations::Required)?).await?;
+    let standalone = FabricSlot::for_all_namespaces(
+        DRIVER.parse().map_err(io::Error::other)?,
+        POOL.parse().map_err(io::Error::other)?,
+        DEVICE.parse().map_err(io::Error::other)?,
+        "fabric",
+        NodeOperations::Required,
+    )?;
+    let pool = FabricPool::from(standalone);
+    assert!(
+        pool.slot(DEVICE)
+            .is_some_and(|slot| slot.permits("new-tenant"))
+    );
     // Constructing a slot is local. Publication checks cluster support.
     k8s_openapi::k8s_if_ge_1_37! {
         exercise(slot(NodeOperations::SkipAll)?).await?;

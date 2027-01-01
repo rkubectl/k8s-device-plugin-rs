@@ -126,54 +126,57 @@ async fn withdrawal_cannot_drop_an_existing_owners_namespace() {
 
 #[tokio::test]
 async fn node_rechecks_the_requested_namespace_before_and_after_reading_the_backend() {
-    let mut tenants = Tenants::new();
-    tenants.provision().await;
-    let claim = &tenants.claims[1];
-    let map = &tenants.maps[1];
-    let mut switched = claim.clone();
-    switched.metadata_mut().namespace = Some(NAMESPACE.into());
-    let switched = &switched;
-    for changed_read in [None, Some(1), Some(2)] {
-        let root = Utf8TempDir::new().unwrap();
-        let (service, mut handle) = worker_for(root.path(), Deployment::MultiNamespace);
-        let script = async move {
-            for read in 0..3 {
-                if read == 2 {
-                    let get = respond(&mut handle, 200, map).await;
-                    assert_eq!(get.uri().path(), map_path(1));
+    for deployment in [Deployment::MultiNamespace, Deployment::AllNamespaces] {
+        let mut tenants = Tenants::new();
+        tenants.deployment = deployment;
+        tenants.provision().await;
+        let claim = &tenants.claims[1];
+        let map = &tenants.maps[1];
+        let mut switched = claim.clone();
+        switched.metadata_mut().namespace = Some(NAMESPACE.into());
+        let switched = &switched;
+        for changed_read in [None, Some(1), Some(2)] {
+            let root = Utf8TempDir::new().unwrap();
+            let (service, mut handle) = worker_for(root.path(), deployment);
+            let script = async move {
+                for read in 0..3 {
+                    if read == 2 {
+                        let get = respond(&mut handle, 200, map).await;
+                        assert_eq!(get.uri().path(), map_path(1));
+                    }
+                    let item = if changed_read == Some(read) {
+                        switched
+                    } else {
+                        claim
+                    };
+                    let get = respond(&mut handle, 200, item).await;
+                    assert_eq!(
+                        get.uri().path(),
+                        "/apis/resource.k8s.io/v1/namespaces/fabric-second/resourceclaims/shared"
+                    );
+                    if changed_read == Some(read) {
+                        break;
+                    }
                 }
-                let item = if changed_read == Some(read) {
-                    switched
-                } else {
-                    claim
-                };
-                let get = respond(&mut handle, 200, item).await;
-                assert_eq!(
-                    get.uri().path(),
-                    "/apis/resource.k8s.io/v1/namespaces/fabric-second/resourceclaims/shared"
-                );
-                if changed_read == Some(read) {
-                    break;
-                }
-            }
-        };
-        let mut requested = reference("b");
-        requested.namespace = OTHER_NAMESPACE.into();
-        let request = tonic::Request::new(dra::v1::NodePrepareResourcesRequest {
-            claims: vec![requested],
-        });
-        let response = tokio::join!(service.node_prepare_resources(request), script)
-            .0
-            .unwrap()
-            .into_inner();
-        let result = &response.claims["b"];
-        assert_eq!(
-            result.error.is_empty(),
-            changed_read.is_none(),
-            "{}",
-            result.error
-        );
-        assert_eq!(result.devices.is_empty(), changed_read.is_some());
+            };
+            let mut requested = reference("b");
+            requested.namespace = OTHER_NAMESPACE.into();
+            let request = tonic::Request::new(dra::v1::NodePrepareResourcesRequest {
+                claims: vec![requested],
+            });
+            let response = tokio::join!(service.node_prepare_resources(request), script)
+                .0
+                .unwrap()
+                .into_inner();
+            let result = &response.claims["b"];
+            assert_eq!(
+                result.error.is_empty(),
+                changed_read.is_none(),
+                "{}",
+                result.error
+            );
+            assert_eq!(result.devices.is_empty(), changed_read.is_some());
+        }
     }
 }
 
@@ -200,7 +203,7 @@ fn patch_status(
         .find(|claim| claim.uid().as_deref() == value["metadata"]["uid"].as_str())
         .unwrap();
     let ns = claim.namespace().unwrap();
-    assert!([NAMESPACE, OTHER_NAMESPACE].contains(&ns.as_str()));
+    assert!([NAMESPACE, OTHER_NAMESPACE, "new-team"].contains(&ns.as_str()));
     assert_eq!(
         path,
         format!(
@@ -225,6 +228,7 @@ fn patch_status(
 
 // A new controller on each pass. Only writes observed on the wire persist.
 struct Tenants {
+    deployment: Deployment,
     maps: [corev1::ConfigMap; 2],
     claims: Vec<resourcev1::ResourceClaim>,
 }
@@ -232,6 +236,7 @@ struct Tenants {
 impl Tenants {
     fn new() -> Self {
         Self {
+            deployment: Deployment::MultiNamespace,
             maps: [idle(0), idle(1)],
             claims: vec![shared(0, NAMESPACE, "a"), shared(1, OTHER_NAMESPACE, "b")],
         }
@@ -243,8 +248,9 @@ impl Tenants {
 
     async fn step(&mut self) -> io::Result<()> {
         let (client, mut handle) = mock_kube_client();
+        let deployment = self.deployment;
         let run = async move {
-            Layout::new(Deployment::MultiNamespace, NodeOperations::Required)?
+            Layout::new(deployment, NodeOperations::Required)?
                 .reconcile(&client)
                 .await
         };
@@ -360,9 +366,16 @@ async fn denied_cluster_list_never_falls_back_to_namespaced_reads() {
 
 #[tokio::test]
 async fn incomplete_cluster_list_prevents_release() {
+    for deployment in [Deployment::MultiNamespace, Deployment::AllNamespaces] {
+        incomplete_list(deployment, false).await;
+        incomplete_list(deployment, true).await;
+    }
+}
+
+async fn incomplete_list(deployment: Deployment, denied: bool) {
     let (client, mut handle) = mock_kube_client();
     let run = async move {
-        Layout::new(Deployment::MultiNamespace, NodeOperations::Required)?
+        Layout::new(deployment, NodeOperations::Required)?
             .reconcile(&client)
             .await
     };
@@ -370,7 +383,12 @@ async fn incomplete_cluster_list_prevents_release() {
         reads(&mut handle, &[owned(0, "a", false), idle(1)]).await;
         let mut page = k8s_openapi::List::<resourcev1::ResourceClaim>::default();
         page.metadata_mut().continue_ = Some("next".into());
-        let request = respond(&mut handle, 200, &page).await;
+        let request = if denied {
+            let status = kube::core::Status::failure("no list", "Forbidden").with_code(403);
+            respond(&mut handle, 403, &status).await
+        } else {
+            respond(&mut handle, 200, &page).await
+        };
         assert_eq!(request.uri().path(), CLAIMS);
         assert!(handle.next_request().await.is_none());
     };
@@ -379,6 +397,142 @@ async fn incomplete_cluster_list_prevents_release() {
             .0
             .unwrap_err()
             .to_string()
-            .contains("partial")
+            .contains(if denied { "no list" } else { "partial" })
     );
+}
+
+#[tokio::test]
+async fn changing_tenants_keep_distinct_owners_and_fresh_epochs() {
+    let mut tenants = Tenants::new();
+    tenants.deployment = Deployment::AllNamespaces;
+    tenants.claims[0] = shared(0, "new-team", "original");
+    let mut empty = without_results("zero", false);
+    empty.spec_mut().unwrap().devices = None;
+    tenants.claims.push(empty);
+    tenants.provision().await;
+    let peer = tenants.maps[1].clone();
+    let stale = tenants.claims[0].clone();
+    for (uid, counter) in [("replacement", 2), ("replacement", 3)] {
+        tenants.claims[0] = shared(0, "new-team", uid);
+        tenants.step().await.unwrap();
+        assert_eq!(tenants.record(0)["state"], "Idle");
+        tenants.provision().await;
+        let record = tenants.record(0);
+        assert_eq!(record["state"]["Active"]["namespace"], "new-team");
+        assert_eq!(record["state"]["Active"]["uid"], uid);
+        assert_eq!(record["counter"], counter);
+        assert_eq!(tenants.maps[1], peer);
+    }
+    let layout = Layout::new(Deployment::AllNamespaces, NodeOperations::Required).unwrap();
+    let (client, _) = mock_kube_client();
+    let slot = layout.pool.slot(SLOT).unwrap();
+    let backend = Backend::from_map(&client, PAIR[0], slot, tenants.maps[0].clone()).unwrap();
+    assert!(!slot.ready(&stale, &backend).unwrap());
+    assert!(slot.ready(&tenants.claims[0], &backend).unwrap());
+    tenants.claims = vec![without_results("unknown", true)];
+    let before = tenants.maps.clone();
+    assert!(tenants.step().await.is_err());
+    assert_eq!(tenants.maps, before);
+}
+
+#[tokio::test]
+async fn unauthorized_or_terminating_occupancy_never_releases_an_existing_slot() {
+    for terminating in [false, true] {
+        let mut tenants = Tenants::new();
+        tenants.deployment = Deployment::AllNamespaces;
+        tenants.maps[0] = owned(0, "old", false);
+        let original = tenants.maps[0].clone();
+        if terminating {
+            tenants.claims[0].metadata_mut().deletion_timestamp = Some(metav1::Time::now());
+        } else {
+            tenants.claims[0].allocation_results_mut().unwrap()[0].admin_access = Some(true);
+        }
+        for _ in 0..4 {
+            assert_eq!(tenants.step().await.is_ok(), terminating);
+        }
+        assert_eq!(tenants.maps[0], original);
+        assert_eq!(tenants.record(1)["state"]["Active"]["uid"], "b");
+    }
+}
+
+#[tokio::test]
+async fn replacement_between_retirement_reads_blocks_withdrawal() {
+    let layout = Layout::new(Deployment::AllNamespaces, NodeOperations::Required).unwrap();
+    let (client, mut handle) = mock_kube_client();
+    let run = async move { retirement::retire_under(&client, &layout, async || Ok(())).await };
+    let api = async {
+        let mut maps = [idle(0), idle(1)];
+        reads(&mut handle, &maps).await;
+        all_claims(&mut handle, vec![]).await;
+        maps[1].metadata_mut().uid = Some("replaced".into());
+        reads(&mut handle, &maps).await;
+        assert!(handle.next_request().await.is_none());
+    };
+    assert!(
+        tokio::join!(run, api)
+            .0
+            .unwrap_err()
+            .to_string()
+            .contains("replaced")
+    );
+}
+
+#[tokio::test]
+async fn denied_pending_patch_cannot_activate_an_all_namespace_reservation() {
+    let mut tenants = Tenants::new();
+    tenants.deployment = Deployment::AllNamespaces;
+    tenants.claims = vec![shared(0, "new-team", "tenant-uid")];
+    tenants.step().await.unwrap();
+    let (client, mut handle) = mock_kube_client();
+    let run = async move {
+        Layout::new(Deployment::AllNamespaces, NodeOperations::Required)?
+            .reconcile(&client)
+            .await
+    };
+    let api = async {
+        reads(&mut handle, &tenants.maps).await;
+        all_claims(&mut handle, tenants.claims.clone()).await;
+        let denied = kube::core::Status::failure("no status patch", "Forbidden").with_code(403);
+        let request = respond(&mut handle, 403, &denied).await;
+        assert_eq!(request.method(), http::Method::PATCH);
+        assert_eq!(
+            request.uri().path(),
+            "/apis/resource.k8s.io/v1/namespaces/new-team/resourceclaims/shared/status"
+        );
+        assert_eq!(body(request).await["metadata"]["uid"], "tenant-uid");
+        assert!(handle.next_request().await.is_none());
+    };
+    let error = tokio::join!(run, api).0.unwrap_err();
+    assert!(error.to_string().contains("no status patch"));
+    tenants.step().await.unwrap();
+    assert!(tenants.record(0)["state"]["Pending"].is_object());
+}
+
+#[tokio::test]
+async fn lost_release_reply_requires_a_new_read_and_allocation_check_on_retry() {
+    let layout = Layout::new(Deployment::AllNamespaces, NodeOperations::Required).unwrap();
+    let (client, mut handle) = mock_kube_client();
+    let run = async move {
+        let retire = async || retirement::retire_under(&client, &layout, async || Ok(())).await;
+        assert!(retire().await.is_err());
+        let err = retire().await.unwrap_err();
+        assert!(err.to_string().contains("still allocated"));
+    };
+    let api = async {
+        let mut maps = [owned(0, "a", false), owned(1, "b", false)];
+        reads(&mut handle, &maps).await;
+        all_claims(&mut handle, vec![]).await;
+        let (put, reply) = handle.next_request().await.unwrap();
+        assert_eq!(put.method(), http::Method::PUT);
+        assert_eq!(put.uri().path(), map_path(0));
+        maps[0] = json::from_value(body(put).await).unwrap();
+        maps[0].metadata_mut().resource_version = Some("next".into());
+        drop(reply);
+        reads(&mut handle, &maps).await;
+        all_claims(&mut handle, vec![shared(1, "new-team", "late")]).await;
+        assert!(handle.next_request().await.is_none());
+    };
+    tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(run, api) })
+        .await
+        .unwrap();
 }

@@ -1,0 +1,29 @@
+# Only install during retirement on the disposable, single-API-server fixture.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: fabric-retirement
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [resource.k8s.io]
+        apiVersions: ["*"]
+        operations: [UPDATE]
+        resources: [resourceclaims/status]
+  validations:
+    - expression: >-
+        !has(object.status) || !has(object.status.allocation) ||
+        !has(object.status.allocation.devices) ||
+        !has(object.status.allocation.devices.results) ||
+        !object.status.allocation.devices.results.exists(r,
+          r.driver == "fabric.example.com" && r.pool == "island-a")
+      message: fabric pool is retiring
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: fabric-retirement
+spec:
+  policyName: fabric-retirement
+  validationActions: [Deny]

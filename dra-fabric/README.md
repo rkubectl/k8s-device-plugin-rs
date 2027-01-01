@@ -232,6 +232,74 @@ before the controller sees a claim. Keep the namespaces dedicated, stop
 submissions and drain **all** of them under the old policy before changing
 membership. An outside allocation for this pool also prevents withdrawal.
 
+### Changing tenants
+
+For a shared cluster, explicitly opt into [`FabricPool::for_all_namespaces`]
+or [`FabricSlot::for_all_namespaces`]. A new namespace can claim a slot
+without restarting the driver. Configure the entire pool identically on
+the controller, workers and retirement job. A wildcard namespace is invalid.
+The [consumer example](https://github.com/rkubectl/k8s-device-plugin-rs/blob/main/dra-fabric/examples/consumer.rs) shows standalone construction
+and two-slot retirement.
+
+```rust
+use std::io;
+
+use k8s_device_plugin_dra_controller::NodeOperations;
+use k8s_device_plugin_dra_fabric::FabricPool;
+
+fn shared_pool() -> io::Result<FabricPool> {
+    FabricPool::for_all_namespaces(
+        "fabric.example.com".parse().map_err(io::Error::other)?,
+        "island-a".parse().map_err(io::Error::other)?,
+        [
+            "slot-0".parse().map_err(io::Error::other)?,
+            "slot-1".parse().map_err(io::Error::other)?,
+        ],
+        "fabric",
+        NodeOperations::Required,
+    )
+}
+```
+
+The controller sees full claim objects cluster-wide and needs status patch
+access across tenants, including the driver-specific grant. Required workers
+need claim get across tenants. Limit these permissions to trusted accounts.
+Use admission, RBAC and per-class quota to control access before scheduling.
+Restrict who can change classes, backend records and claim status. Keep Pod
+membership and credentials local to the verified owning tenant. An eligible
+namespace alone cannot establish membership. Use the claim namespace, name,
+UID and allocation epoch even when a namespace is deleted and recreated.
+
+#### Retirement across namespaces
+
+Use [`FabricPool::retire_all_namespaces`] with the **entire original pool**
+and its dedicated writer ID. Convert a standalone slot with `FabricPool::from`.
+Never retire just one member of a larger pool or reuse a writer across pools.
+Empty publication withdraws all inventory of this driver and writer.
+The dedicated drain and withdrawal methods reject this scope.
+
+1. Stop submissions and competing writers. Drain consumers. Prevent new
+   allocations for this driver and pool across all namespaces. Account for
+   generated claims, alternatives, pending requests and in-flight writes.
+   Verify the protection continuously, including across restarts. If pending
+   work could still commit, return an error from the barrier check.
+2. Supply an authenticated reader of the exact backend set. Pin durable
+   identities across both reads. Reject missing or replaced records and
+   confirm access is revoked before returning Idle. The library checks a
+   fresh complete claim list before conditional releases and again after
+   the idle read. Any pool allocation blocks progress, even for unknown
+   devices. Unrelated claims may remain.
+3. Confirm the inventory is gone before lifting exclusion. A timeout or
+   lost reply may follow a successful mutation. Keep the barrier, inspect
+   actual access, records and slices, and retry from fresh evidence. Never
+   restore an old grant. Two empty lists cannot prevent concurrent writes.
+
+When switching policies in either direction, retire under the **old**
+policy before changing permissions and reconfiguring every participant.
+Reopen admission only after verifying the new publication. See the
+[isolated two-worker fixture](https://github.com/rkubectl/k8s-device-plugin-rs/tree/main/dra/examples/shared_fabric/multi/all-namespaces)
+for a tested example of allocation exclusion.
+
 ## Discovering the Pods sharing a slot
 
 Use [`MembershipPolicy::observe`] when the backend needs to know which
@@ -467,7 +535,7 @@ The NATS guide covers the separate opt-in broker and Kubernetes checks.
   only after provisioning succeeds. The controller then reports Ready.
   An epoch is a public fencing token. The backend must reject stale writes
   and revoke access before reuse. A UID alone can span multiple allocations.
-* Stop submissions and the publisher before retirement. Check
+* For dedicated namespaces, stop submissions and the publisher before retirement. Check
   [`FabricSlot::ensure_drained`], release any remaining owner, reread the
   backend and call [`FabricSlot::withdraw`] with the original writer ID.
   A missing backend or inconsistent marker requires investigation.

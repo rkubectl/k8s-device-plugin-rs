@@ -111,10 +111,10 @@ impl State {
     /// # Errors
     /// Rejects incomplete reservations or owners outside the watched namespace.
     pub fn validate(&self, namespace: &str) -> io::Result<()> {
-        self.validate_in([namespace])
+        self.validate_in(|name| name == namespace)
     }
 
-    fn validate_in<'a>(&self, namespaces: impl IntoIterator<Item = &'a str>) -> io::Result<()> {
+    fn validate_in(&self, permits: impl FnOnce(&str) -> bool) -> io::Result<()> {
         let owner = match self {
             Self::Idle => return Ok(()),
             Self::Pending { revision, .. } if revision.is_empty() => {
@@ -123,7 +123,7 @@ impl State {
             Self::Active(owner) | Self::Pending { owner, .. } => owner,
         };
         owner.validate()?;
-        if !namespaces.into_iter().any(|name| name == owner.namespace) {
+        if !permits(&owner.namespace) {
             return Err(io::Error::other("fabric owner outside watched namespace"));
         }
         Ok(())
@@ -153,6 +153,26 @@ pub trait FabricSnapshot: Send + Sync {
     async fn release(self) -> io::Result<()>;
 }
 
+#[derive(Clone, Debug)]
+enum Namespaces {
+    Dedicated(BTreeSet<NamespaceName>),
+    All,
+}
+
+impl Namespaces {
+    fn dedicated(namespace: impl Into<String>) -> io::Result<Self> {
+        let name = NamespaceName::try_from(namespace.into()).map_err(io::Error::other)?;
+        Ok(Self::Dedicated(BTreeSet::from([name])))
+    }
+
+    fn single(&self) -> Option<&NamespaceName> {
+        match self {
+            Self::Dedicated(names) if names.len() == 1 => names.first(),
+            _ => None,
+        }
+    }
+}
+
 /// One exclusive slot, shared by the consumers of one named claim.
 /// Restrict use of the driver to the configured namespaces through admission.
 #[derive(Clone, Debug)]
@@ -160,7 +180,7 @@ pub struct FabricSlot {
     driver: DriverName,
     pool: PoolName,
     device: DeviceName,
-    namespaces: BTreeSet<NamespaceName>,
+    namespaces: Namespaces,
     request: String,
     ready: String,
     failed: String,
@@ -287,6 +307,17 @@ impl FabricSlot {
         writer: impl Into<String>,
     ) -> io::Result<()> {
         self.ensure_drained(&client).await?;
+        self.retirement_publisher(client, writer)?
+            .publish_once()
+            .await
+            .map_err(io::Error::other)
+    }
+
+    fn retirement_publisher(
+        &self,
+        client: kube::Client,
+        writer: impl Into<String>,
+    ) -> io::Result<ResourceSlicePublisher> {
         ResourceSlicePublisher::for_cluster(
             client,
             self.driver.clone(),
@@ -294,9 +325,6 @@ impl FabricSlot {
             ClusterAccess::AllNodes,
             Inventory::default(),
         )
-        .map_err(io::Error::other)?
-        .publish_once()
-        .await
         .map_err(io::Error::other)
     }
 
@@ -312,7 +340,39 @@ impl FabricSlot {
         request: impl Into<String>,
         operations: NodeOperations,
     ) -> io::Result<Self> {
-        let namespace = NamespaceName::try_from(namespace.into()).map_err(io::Error::other)?;
+        Self::configured(
+            driver,
+            pool,
+            device,
+            Namespaces::dedicated(namespace)?,
+            request,
+            operations,
+        )
+    }
+
+    /// Accept claims from every namespace. Enforce tenant eligibility at admission.
+    /// Use [`FabricPool::from`] and guarded pool retirement for this scope.
+    ///
+    /// # Errors
+    /// Rejects an empty request.
+    pub fn for_all_namespaces(
+        driver: DriverName,
+        pool: PoolName,
+        device: DeviceName,
+        request: impl Into<String>,
+        operations: NodeOperations,
+    ) -> io::Result<Self> {
+        Self::configured(driver, pool, device, Namespaces::All, request, operations)
+    }
+
+    fn configured(
+        driver: DriverName,
+        pool: PoolName,
+        device: DeviceName,
+        namespaces: Namespaces,
+        request: impl Into<String>,
+        operations: NodeOperations,
+    ) -> io::Result<Self> {
         let request = request.into();
         if request.is_empty() {
             return Err(io::Error::other("missing fabric request"));
@@ -323,7 +383,7 @@ impl FabricSlot {
             driver,
             pool,
             device,
-            namespaces: BTreeSet::from([namespace]),
+            namespaces,
             request,
             operations,
             churn: default(),
@@ -333,7 +393,7 @@ impl FabricSlot {
     /// Permit an additional dedicated workload namespace.
     ///
     /// # Errors
-    /// Rejects invalid or duplicate namespace names.
+    /// Rejects invalid or duplicate namespace names and all-namespace configurations.
     pub fn with_namespace(mut self, namespace: impl Into<String>) -> io::Result<Self> {
         let name = NamespaceName::try_from(namespace.into()).map_err(io::Error::other)?;
         self.add_namespace(name)?;
@@ -341,7 +401,10 @@ impl FabricSlot {
     }
 
     fn add_namespace(&mut self, name: NamespaceName) -> io::Result<()> {
-        if !self.namespaces.insert(name) {
+        let Namespaces::Dedicated(names) = &mut self.namespaces else {
+            return Err(io::Error::other("fabric already serves all namespaces"));
+        };
+        if !names.insert(name) {
             return Err(io::Error::other("duplicate fabric namespace"));
         }
         Ok(())
@@ -350,7 +413,10 @@ impl FabricSlot {
     /// Whether this slot permits a claim from the specified namespace.
     #[must_use]
     pub fn permits(&self, namespace: &str) -> bool {
-        self.namespaces.contains(namespace)
+        match &self.namespaces {
+            Namespaces::Dedicated(names) => names.contains(namespace),
+            Namespaces::All => NamespaceName::try_from(namespace).is_ok(),
+        }
     }
 
     fn binding(&self) -> DeviceBinding {
@@ -586,10 +652,9 @@ impl FabricSlot {
     }
 
     async fn claims(&self, client: &kube::Client) -> io::Result<Vec<resourcev1::ResourceClaim>> {
-        let api = match self.namespaces.first() {
-            Some(name) if self.namespaces.len() == 1 => client.resource_claims(name.as_str()),
-            Some(_) => client.all_resource_claims(),
-            None => return Err(io::Error::other("missing fabric namespace")),
+        let api = match self.namespaces.single() {
+            Some(name) => client.resource_claims(name.as_str()),
+            None => client.all_resource_claims(),
         };
         let listed = api.list(&default()).await.map_err(io::Error::other)?;
         if listed
@@ -629,6 +694,31 @@ impl FabricSlot {
         Ok(listed.items)
     }
 
+    async fn ensure_unallocated(&self, client: &kube::Client) -> io::Result<()> {
+        for claim in self.claims(client).await? {
+            let metadata = claim.metadata();
+            if metadata
+                .namespace
+                .as_deref()
+                .is_none_or(|name| !self.permits(name))
+                || metadata.name.is_none_or_empty()
+                || metadata.uid.is_none_or_empty()
+                || metadata.resource_version.is_none_or_empty()
+            {
+                return Err(io::Error::other(
+                    "incomplete claim identity during retirement",
+                ));
+            }
+            if claim
+                .allocation_results()
+                .is_some_and(|results| results.iter().any(|r| self.in_pool(r)))
+            {
+                return Err(io::Error::other("fabric pool still allocated"));
+            }
+        }
+        Ok(())
+    }
+
     /// Verify that all dedicated namespaces are empty before retiring inventory.
     /// Stop new submissions first. Recheck after releasing any residual owner.
     ///
@@ -636,8 +726,13 @@ impl FabricSlot {
     /// Fails on any claim in scope, an outside allocation in this pool,
     /// an incomplete observation or an API error.
     pub async fn ensure_drained(&self, client: &kube::Client) -> io::Result<()> {
+        if matches!(self.namespaces, Namespaces::All) {
+            return Err(io::Error::other(
+                "use guarded pool retirement for all namespaces",
+            ));
+        }
         if self.claims(client).await?.iter().any(|claim| {
-            self.namespaces.len() == 1
+            self.namespaces.single().is_some()
                 || claim
                     .metadata()
                     .namespace
@@ -675,7 +770,7 @@ impl FabricSlot {
     /// # Errors
     /// Rejects incomplete state or an owner outside the configured namespaces.
     pub fn validate_state(&self, state: &State) -> io::Result<()> {
-        state.validate_in(self.namespaces.iter().map(NamespaceName::as_str))
+        state.validate_in(|name| self.permits(name))
     }
 
     fn validate_snapshot(&self, backend: &impl FabricSnapshot) -> io::Result<()> {
@@ -783,8 +878,6 @@ mod tests {
         };
         let active = State::Active(owner.clone());
         active.validate("workers").unwrap();
-        active.validate_in(["others", "workers"]).unwrap();
-        assert!(active.validate_in(["others", "team"]).is_err());
         assert!(active.validate("other").is_err());
         let pending = State::Pending {
             owner,

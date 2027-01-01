@@ -1,0 +1,37 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - retirement.yaml
+patches:
+  - target:
+      kind: Deployment|DaemonSet
+      name: controller|node
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/args/1
+        value: --all-namespaces
+  - target:
+      kind: ClusterRole
+      name: fabric-example-publisher
+    patch: |-
+      - op: add
+        path: /rules/-
+        value:
+          apiGroups: [resource.k8s.io]
+          resources: [resourceclaims]
+          verbs: [list]
+      - op: add
+        path: /rules/-
+        value:
+          apiGroups: [resource.k8s.io]
+          resources: [resourceclaims/status]
+          verbs: [patch]
+  - target:
+      kind: Role|RoleBinding
+      name: provision
+    patch: |-
+      $patch: delete
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: Role
+      metadata:
+        name: provision

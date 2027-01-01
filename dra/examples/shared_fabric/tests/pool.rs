@@ -390,7 +390,15 @@ async fn retirement_requires_the_exact_idle_backend_set() {
         name: PAIR[0].name,
         ..PAIR[1]
     };
-    assert!(Layout::configured(&[PAIR[0], alias], WRITER, NodeOperations::Required).is_err());
+    assert!(
+        Layout::configured(
+            &[PAIR[0], alias],
+            WRITER,
+            NodeOperations::Required,
+            Deployment::Multi
+        )
+        .is_err()
+    );
     let (client, mut handle) = mock_kube_client();
     let pool = pair([SLOT, SECOND], NodeOperations::Required);
     let first = pool.slot(SLOT).unwrap();

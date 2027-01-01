@@ -1,6 +1,8 @@
 use super::*;
 
 pub(super) mod access;
+#[cfg(test)]
+mod retirement;
 
 /// One fixed set of independent devices behind the same access policy.
 /// Publish and retire the whole pool using a dedicated, stable writer ID.
@@ -30,11 +32,44 @@ impl FabricPool {
         request: impl Into<String>,
         operations: NodeOperations,
     ) -> io::Result<Self> {
+        Self::configured(
+            driver,
+            pool,
+            devices,
+            Namespaces::dedicated(namespace)?,
+            request,
+            operations,
+        )
+    }
+
+    /// Serve valid claims from any namespace. Requires cluster-wide claim visibility,
+    /// admission controls and guarded retirement under an allocation barrier.
+    ///
+    /// # Errors
+    /// Rejects an empty set, duplicate devices or an empty request.
+    pub fn for_all_namespaces(
+        driver: DriverName,
+        pool: PoolName,
+        devices: impl IntoIterator<Item = DeviceName>,
+        request: impl Into<String>,
+        operations: NodeOperations,
+    ) -> io::Result<Self> {
+        Self::configured(driver, pool, devices, Namespaces::All, request, operations)
+    }
+
+    fn configured(
+        driver: DriverName,
+        pool: PoolName,
+        devices: impl IntoIterator<Item = DeviceName>,
+        namespaces: Namespaces,
+        request: impl Into<String>,
+        operations: NodeOperations,
+    ) -> io::Result<Self> {
         let mut devices = devices.into_iter();
         let first = devices
             .next()
             .ok_or_else(|| io::Error::other("empty fabric pool"))?;
-        let slot = FabricSlot::new(driver, pool, first, namespace, request, operations)?;
+        let slot = FabricSlot::configured(driver, pool, first, namespaces, request, operations)?;
         let mut slots = BTreeMap::new();
         for device in devices {
             if device == slot.device || slots.contains_key(&device) {
@@ -67,7 +102,7 @@ impl FabricPool {
     /// Configure the same namespaces on the controller, nodes and retirement job.
     ///
     /// # Errors
-    /// Rejects invalid or duplicate namespace names.
+    /// Rejects invalid or duplicate namespace names and all-namespace configurations.
     pub fn with_namespace(mut self, namespace: impl Into<String>) -> io::Result<Self> {
         let name = NamespaceName::try_from(namespace.into()).map_err(io::Error::other)?;
         for slot in self.slots.values_mut() {
@@ -180,6 +215,65 @@ impl FabricPool {
         self.first().ensure_drained(client).await
     }
 
+    /// Retire an all-namespace pool under continuous external allocation exclusion.
+    ///
+    /// Stop competing writers and drain consumers first. Supply the entire original
+    /// pool and its dedicated writer ID. Empty publication removes every slice
+    /// belonging to this driver and writer. For a standalone slot use `Self::from(slot)`.
+    ///
+    /// `check_barrier` must verify that new, pending and in-flight allocations
+    /// cannot commit. Hold that protection through verified inventory removal,
+    /// including cancellation and recovery. The claim lists cannot provide it.
+    ///
+    /// `read` must authenticate every record, reject replacement across reads
+    /// and return Idle only after confirming effective revocation. Conditional
+    /// release must compare the original backend identity and revision.
+    ///
+    /// # Errors
+    /// Stops on incomplete evidence, any pool allocation, loss of exclusion or
+    /// a failed operation. Earlier releases may have committed. Retry the whole
+    /// procedure under exclusion with fresh evidence.
+    pub async fn retire_all_namespaces<S: FabricSnapshot>(
+        &self,
+        client: &kube::Client,
+        writer: impl Into<String>,
+        mut check_barrier: impl AsyncFnMut() -> io::Result<()>,
+        mut read: impl AsyncFnMut() -> io::Result<BTreeMap<DeviceName, S>>,
+    ) -> io::Result<()> {
+        let slot = self.first();
+        if !matches!(slot.namespaces, Namespaces::All) {
+            return Err(io::Error::other(
+                "dedicated namespaces require a full drain",
+            ));
+        }
+        let publisher = slot.retirement_publisher(client.clone(), writer)?;
+        check_barrier().await?;
+        let records = read().await?;
+        self.check_devices(&records)?;
+        for (device, snapshot) in &records {
+            self.slots[device].validate_snapshot(snapshot)?;
+        }
+        slot.ensure_unallocated(client).await?;
+        for snapshot in records.into_values() {
+            check_barrier().await?;
+            snapshot.release().await?;
+        }
+
+        let idle = read().await?;
+        self.check_idle(&idle)?;
+        slot.ensure_unallocated(client).await?;
+        check_barrier().await?;
+        publisher.publish_once().await.map_err(io::Error::other)
+    }
+
+    fn check_idle<S: FabricSnapshot>(&self, snapshots: &BTreeMap<DeviceName, S>) -> io::Result<()> {
+        self.check_devices(snapshots)?;
+        if snapshots.values().any(|s| s.state() != &State::Idle) {
+            return Err(io::Error::other("fabric pool is no longer idle"));
+        }
+        Ok(())
+    }
+
     /// Retire the writer's inventory after releasing all residual owners.
     /// Reread every backend before calling. The claim list is checked again.
     ///
@@ -191,10 +285,7 @@ impl FabricPool {
         writer: impl Into<String>,
         snapshots: &BTreeMap<DeviceName, S>,
     ) -> io::Result<()> {
-        self.check_devices(snapshots)?;
-        if snapshots.values().any(|s| s.state() != &State::Idle) {
-            return Err(io::Error::other("fabric pool is no longer idle"));
-        }
+        self.check_idle(snapshots)?;
         self.first().withdraw_inventory(client, writer).await
     }
 }
@@ -337,6 +428,60 @@ mod tests {
             assert!(slot.permits("work"));
             assert!(slot.permits("second"));
             assert!(!slot.permits("third"));
+        }
+    }
+
+    #[test]
+    fn cluster_scope_checks_names_and_preserves_owner_identity() {
+        let pool = FabricPool::for_all_namespaces(
+            "fabric.example.com".parse().unwrap(),
+            "island".parse().unwrap(),
+            ["a", "b"].map(|device| device.parse().unwrap()),
+            "fabric",
+            NodeOperations::Required,
+        )
+        .unwrap();
+        assert!(pool.clone().with_namespace("team").is_err());
+        let standalone = FabricSlot::for_all_namespaces(
+            pool.first().driver.clone(),
+            pool.first().pool.clone(),
+            "c".parse().unwrap(),
+            "fabric",
+            NodeOperations::Required,
+        )
+        .unwrap();
+        assert!(standalone.clone().with_namespace("team").is_err());
+        let single = FabricPool::from(standalone);
+        for slot in pool.slots.values().chain(single.slots.values()) {
+            let raw = json::json!({
+                "Active": {
+                    "namespace": "team-1",
+                    "name": "shared",
+                    "uid": "original"
+                }
+            });
+            let active = json::from_value::<State>(raw.clone()).unwrap();
+            assert_eq!(json::to_value(&active).unwrap(), raw);
+            slot.validate_state(&active).unwrap();
+            assert!(active.validate("team-2").is_err());
+            let State::Active(mut owner) = active else {
+                unreachable!()
+            };
+            assert!(
+                slot.validate_state(&State::Pending {
+                    owner: owner.clone(),
+                    revision: String::new(),
+                })
+                .is_err()
+            );
+            for invalid in ["", "*", "team.two", "Bad", "../invalid"] {
+                assert!(!slot.permits(invalid));
+                owner.namespace = invalid.into();
+                assert!(slot.validate_state(&State::Active(owner.clone())).is_err());
+            }
+            owner.namespace = "team-2".into();
+            owner.uid.clear();
+            assert!(slot.validate_state(&State::Active(owner)).is_err());
         }
     }
 

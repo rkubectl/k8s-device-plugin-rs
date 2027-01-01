@@ -1,0 +1,28 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: retire
+  namespace: fabric-system
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 90
+  template:
+    spec:
+      restartPolicy: Never
+      serviceAccountName: retire
+      containers:
+        - name: retire
+          image: shared-fabric:local
+          imagePullPolicy: Never
+          args: [withdraw, --all-namespaces]
+          envFrom:
+            - configMapRef:
+                name: verified-barrier
+          securityContext:
+            runAsUser: 65532
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault

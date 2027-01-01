@@ -1,0 +1,48 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: retire
+  namespace: fabric-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: retire
+  namespace: fabric-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: manage-slot
+subjects:
+  - kind: ServiceAccount
+    name: retire
+    namespace: fabric-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: fabric-retirement
+rules:
+  - apiGroups: [resource.k8s.io]
+    resources: [resourceclaims]
+    verbs: [list]
+  - apiGroups: [resource.k8s.io]
+    resources: [resourceslices]
+    verbs: [list, delete]
+  - apiGroups: [admissionregistration.k8s.io]
+    resources: [validatingadmissionpolicies, validatingadmissionpolicybindings]
+    resourceNames: [fabric-retirement]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: fabric-retirement
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: fabric-retirement
+subjects:
+  - kind: ServiceAccount
+    name: retire
+    namespace: fabric-system

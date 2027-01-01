@@ -102,6 +102,19 @@ class CollectiveTest(unittest.TestCase):
 
 
 class FabricTest(unittest.TestCase):
+    def test_all_namespaces_requires_an_isolated_137_fixture(self):
+        for version, flags in [("v1.36.4", []), ("v1.37.0", ["--collective"]), ("v1.37.0", ["--endpoints"])]:
+            args = ["test", "--kubernetes-version", version, "--all-namespaces", *flags, "fabric.tar"]
+            with (
+                patch.object(sys, "argv", args),
+                patch.object(sys, "stderr", new_callable=io.StringIO) as error,
+                patch.object(fabric, "run") as run,
+                self.assertRaises(SystemExit),
+            ):
+                fabric.main()
+            self.assertIn("--all-namespaces requires", error.getvalue())
+            run.assert_not_called()
+
     def test_endpoints_reject_unsupported_modes_before_creation(self):
         for version, flags in [("v1.36.4", []), ("v1.37.0", ["--collective"])]:
             args = ["test", "--kubernetes-version", version, "--endpoints", *flags, "fabric.tar"]

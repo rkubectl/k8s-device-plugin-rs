@@ -1134,7 +1134,7 @@ def enable_optional_operations(cluster, workers, k):
     k("wait", "--for=condition=Ready", "nodes", "--all", "--timeout=120s")
 
 
-def validate(cluster, workers, archive, version, controller_only, collective, endpoints=False):
+def validate(cluster, workers, archive, version, controller_only, collective, endpoints=False, all_namespaces=False):
     def k(*args):
         return run("kubectl", "--context", cluster, *args, timeout=150)
 
@@ -1160,6 +1160,18 @@ def validate(cluster, workers, archive, version, controller_only, collective, en
         enable_optional_operations(cluster, workers, k)
     fabric = Fabric(cluster, workers, image, controller_only)
     try:
+        if all_namespaces:
+            mode = "controller-only" if controller_only else "required"
+            output = run(
+                "cargo", "test", "--locked", "-p", "k8s-device-plugin-dra", "--example",
+                "shared_fabric", "--", "--ignored", "--exact",
+                "tests::live::tenants::all_namespaces", "--nocapture",
+                cwd=FIXTURE, timeout=720,
+                env=dict(os.environ, FABRIC_TEST_CONTEXT=cluster, FABRIC_IMAGE_ID=image,
+                         FABRIC_MODE=mode, K8S_OPENAPI_ENABLED_VERSION="1.37"),
+            )
+            [report] = [line for line in output.splitlines() if line.startswith("FABRIC_REPORT=")]
+            return json.loads(report.removeprefix("FABRIC_REPORT="))
         if endpoints:
             return fabric.endpoints()
         return fabric.collective() if collective else fabric.exercise()
@@ -1180,7 +1192,7 @@ def validate(cluster, workers, archive, version, controller_only, collective, en
         raise
 
 
-def run_cluster(cluster, workers, archive, version, controller_only=False, collective=False, endpoints=False):
+def run_cluster(cluster, workers, archive, version, controller_only=False, collective=False, endpoints=False, all_namespaces=False):
     print("Creating", cluster, file=sys.stderr, flush=True)
     run(
         "container",
@@ -1209,7 +1221,7 @@ def run_cluster(cluster, workers, archive, version, controller_only=False, colle
     )
     try:
         verify_profile(cluster, workers, version, config)
-        return validate(cluster, workers, archive, version, controller_only, collective, endpoints)
+        return validate(cluster, workers, archive, version, controller_only, collective, endpoints, all_namespaces)
     finally:
         require(
             inventory("cluster", "ls")[cluster]["configuration"] == config,
@@ -1237,7 +1249,10 @@ def main():
         "--collective", action="store_true", help="test the two-Pod startup barrier, timeout and retry"
     )
     parser.add_argument("--endpoints", action="store_true", help="test per-Pod NIC and accelerator claims")
+    parser.add_argument("--all-namespaces", action="store_true", help="test changing tenants and guarded retirement")
     args = parser.parse_args()
+    if args.all_namespaces and (args.endpoints or args.collective or args.kubernetes_version != "v1.37.0"):
+        parser.error("--all-namespaces requires v1.37.0 and excludes --endpoints and --collective")
     if args.endpoints and (args.collective or args.kubernetes_version != "v1.37.0"):
         parser.error("--endpoints requires v1.37.0 and excludes --collective")
     if args.controller_only and args.kubernetes_version != "v1.37.0":
@@ -1255,7 +1270,8 @@ def main():
     with tempfile.TemporaryDirectory() as private:
         os.environ["KUBECONFIG"] = str(Path(private) / "config")
         report = run_cluster(
-            cluster, workers, args.archive, args.kubernetes_version, args.controller_only, args.collective, args.endpoints
+            cluster, workers, args.archive, args.kubernetes_version, args.controller_only, args.collective,
+            args.endpoints, args.all_namespaces,
         )
     print(json.dumps({"profile": cluster, "version": args.kubernetes_version, **report}, indent=2))
 

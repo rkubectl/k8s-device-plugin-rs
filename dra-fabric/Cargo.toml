@@ -32,6 +32,7 @@ k8s-device-plugin-dra-controller.workspace = true
 k8s-device-plugin-dra-core.workspace = true
 
 [dev-dependencies]
+k8s-device-plugin-test = { workspace = true, features = ["dra"] }
 tokio = { workspace = true, features = ["rt"] }
 
 [lints]

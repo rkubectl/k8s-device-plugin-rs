@@ -1,4 +1,4 @@
-//! Simulated fabrics for dedicated validation namespaces.
+//! Simulated fabrics for isolated validation clusters.
 //! See README.md for controller, node and workload setup.
 
 use std::collections::BTreeMap;
@@ -31,6 +31,7 @@ mod backend;
 mod collective;
 mod endpoints;
 mod node;
+mod retirement;
 
 const DRIVER: &str = "fabric.example.com";
 const NAMESPACE: &str = "fabric-example";
@@ -61,6 +62,7 @@ enum Deployment {
     Endpoints(NodeOperations),
     Multi,
     MultiNamespace,
+    AllNamespaces,
 }
 
 struct Layout {
@@ -71,23 +73,20 @@ struct Layout {
 
 impl Layout {
     fn new(deployment: Deployment, operations: NodeOperations) -> io::Result<Self> {
-        match deployment {
-            Deployment::Single | Deployment::Endpoints(_) => {
-                Self::configured(&[SINGLE], WRITER, operations)
+        let (records, writer) = match deployment {
+            Deployment::Single | Deployment::Endpoints(_) => (&[SINGLE][..], WRITER),
+            Deployment::Multi | Deployment::MultiNamespace | Deployment::AllNamespaces => {
+                (&PAIR[..], MULTI_WRITER)
             }
-            Deployment::Multi => Self::configured(&PAIR, MULTI_WRITER, operations),
-            Deployment::MultiNamespace => {
-                let mut layout = Self::configured(&PAIR, MULTI_WRITER, operations)?;
-                layout.pool = layout.pool.with_namespace(OTHER_NAMESPACE)?;
-                Ok(layout)
-            }
-        }
+        };
+        Self::configured(records, writer, operations, deployment)
     }
 
     fn configured(
         records: &[Binding],
         writer: &'static str,
         operations: NodeOperations,
+        deployment: Deployment,
     ) -> io::Result<Self> {
         let mut bindings = BTreeMap::new();
         let mut names = BTreeSet::new();
@@ -100,14 +99,19 @@ impl Layout {
                 return Err(io::Error::other("invalid or aliased fabric binding"));
             }
         }
-        let pool = FabricPool::new(
-            DRIVER.parse().map_err(io::Error::other)?,
-            POOL.parse().map_err(io::Error::other)?,
-            bindings.keys().cloned(),
-            NAMESPACE,
-            "fabric",
-            operations,
-        )?;
+        let driver = DRIVER.parse().map_err(io::Error::other)?;
+        let pool = POOL.parse().map_err(io::Error::other)?;
+        let devices = bindings.keys().cloned();
+        let pool = if deployment == Deployment::AllNamespaces {
+            FabricPool::for_all_namespaces(driver, pool, devices, "fabric", operations)?
+        } else {
+            let pool = FabricPool::new(driver, pool, devices, NAMESPACE, "fabric", operations)?;
+            if deployment == Deployment::MultiNamespace {
+                pool.with_namespace(OTHER_NAMESPACE)?
+            } else {
+                pool
+            }
+        };
         Ok(Self {
             pool,
             bindings,
@@ -150,6 +154,9 @@ impl Layout {
 
 async fn withdraw(client: kube::Client, deployment: Deployment) -> io::Result<()> {
     let layout = Layout::new(deployment, NodeOperations::Required)?;
+    if deployment == Deployment::AllNamespaces {
+        return retirement::retire(&client, &layout).await;
+    }
     let records = layout.verified(&client).await?;
     layout.pool.ensure_drained(&client).await?;
     let mut original = BTreeMap::new();
@@ -232,6 +239,7 @@ async fn main() -> io::Result<()> {
         (Some("--endpoints-skip-slot"), None) if role.as_deref() == Some("node") => {
             Deployment::Endpoints(NodeOperations::SkipAll)
         }
+        (Some("--all-namespaces"), None) => Deployment::AllNamespaces,
         (Some("--multi"), None) => Deployment::Multi,
         (Some("--multi-namespace"), None) => Deployment::MultiNamespace,
         _ => return Err(io::Error::other("unknown deployment mode")),
