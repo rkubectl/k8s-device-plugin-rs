@@ -18,6 +18,6 @@
 ## 3. Isolated deployment and acceptance
 
 - [x] 3.1 Extend the two-slot shared fabric fixture with a separate opt-in deployment and retirement job. Verify controller, worker and retirement permissions, failure on denied reads or status writes, tenant isolation and unchanged default manifests. Document admission, quota, barrier verification, migration and rollback.
-- [ ] 3.2 On an isolated native arm64 Kubernetes 1.37 two-worker profile with Rosetta disabled, exercise equal names, a new tenant, namespace deletion and recreation, revocation and reuse in required and controller-only modes. Confirm unrelated claims survive guarded retirement and verify the writer's inventory is gone.
-- [ ] 3.3 Run the regular Kubernetes 1.38 scheduler checks with 1.37 bindings. Record coverage separately from worker acceptance, including the allocator exclusion mechanism, and restore the original profiles and context.
-- [ ] 3.4 Run formatting, both Clippy passes, schema and consumer checks, strict OpenSpec validation and CI. Record evidence and remaining deployment limits in the DRA guide and Bead c3yr before assessing release readiness.
+- [x] 3.2 On an isolated native arm64 Kubernetes 1.37 two-worker profile with Rosetta disabled, exercise equal names, a new tenant, namespace deletion and recreation, revocation and reuse in required and controller-only modes. Confirm unrelated claims survive guarded retirement and verify the writer's inventory is gone.
+- [x] 3.3 Run the regular Kubernetes 1.38 scheduler checks with 1.37 bindings. Record coverage separately from worker acceptance, including the allocator exclusion mechanism, and restore the original profiles and context.
+- [x] 3.4 Run formatting, both Clippy passes, schema and consumer checks, strict OpenSpec validation and CI. Record evidence and remaining deployment limits in the DRA guide and Bead c3yr before assessing release readiness.

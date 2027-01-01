@@ -433,6 +433,44 @@ workload still allow independent startup.
 
 ## Cluster validation
 
+### All-namespace fabric retirement
+
+[Issue #11](https://github.com/rkubectl/k8s-device-plugin-rs/issues/11)
+adds opt-in constructors for slots and pools and a guarded pool retirement
+operation. The [operator guide](../dra-fabric/README.md#changing-tenants)
+covers the wider RBAC and the continuous allocation barrier. Existing
+single-namespace and fixed-set configurations retain their claim scope
+and full dedicated-namespace drain.
+
+The [two-slot test](../dra/examples/shared_fabric/multi/all-namespaces/README.md)
+uses equal claim names in two namespaces. It creates the second namespace
+after the first tenant is active. Recreating the second namespace must
+preserve the first tenant's acquisition and change the second claim UID
+and epoch. For retirement the operator stops the controller, drains both
+workloads, confirms admission rejects a dry-run allocation and deletes
+the old claims. The Job checks both admission object revisions before
+each release and withdrawal. It must leave a zero-request claim untouched.
+
+On 2027-01-01 both modes passed on separate native arm64 Kubernetes
+1.37.0 clusters with two workers and Rosetta disabled. Each replacement
+reused its device at a fresh epoch. Both simulated records ended Idle,
+the writer's inventory disappeared and the unrelated claim survived.
+The host profiles, builder, image inventory and context were restored.
+See the [recorded acquisitions and image hashes](validation/c3yr-2027-01-01.json).
+Mock API tests injected late allocations, failed reads and lost replies.
+The simulation cannot establish physical isolation or multi-server
+admission propagation.
+
+[Implementation 5da6438](https://github.com/rkubectl/k8s-device-plugin-rs/commit/5da6438a6524ec74a2949defd5ed146481fba8f9)
+passed [14 CI jobs](https://github.com/rkubectl/k8s-device-plugin-rs/actions/runs/53125810992)
+and [both Kubernetes 1.38 checks](https://github.com/rkubectl/k8s-device-plugin-rs/actions/runs/53125811027).
+The regular 1.38.0 control-plane suite also passed locally with 1.37
+bindings and synthetic Nodes. Full 1.38 worker replay remains separate.
+The 1.36 and 1.37 consumer checks, public example, Clippy, formatting,
+strict OpenSpec validation and clean 0.11.6 release preview passed.
+The new APIs are additive. Applications using them need a release
+containing this change.
+
 ### Shared slot with per-Pod endpoints on Kubernetes 1.37.0
 
 On 2026-12-31 the [endpoint fixture](../dra/examples/shared_fabric/endpoints/README.md)

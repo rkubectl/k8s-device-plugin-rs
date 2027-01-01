@@ -1,0 +1,148 @@
+{
+  "date": "2027-01-01",
+  "issue": 11,
+  "bead": "c3yr",
+  "implementation": "5da6438a6524ec74a2949defd5ed146481fba8f9",
+  "schema": "1.37",
+  "build": {
+    "dockerfile": "dra/examples/nats_fabric/Dockerfile",
+    "platform": "linux/arm64",
+    "sourceSha256": {
+      "Cargo.lock": "25e076479defa1ecf5979e04822f3e33efe543d2e57c59fa77c411f16ea2dd3c",
+      "dra-fabric/src/lib.rs": "c588f9dfadc60d01c2851e63871094945ef22e9d090ac0638a68ba4e3d5da7ac",
+      "dra-fabric/src/pool.rs": "aae3d46485c22f5913ffc31922abb5bb9e0f7c06d1bffe76d86200f575ced2bb",
+      "dra/examples/shared_fabric/main.rs": "f6bf2d99c764ca58697f89bb0e4544127bdc8977d766d0f9e0b1900a17a74cd1",
+      "dra/examples/shared_fabric/retirement.rs": "1acd9d8d081543f3a1b2ecde1e739f40d783ce76eca8194d992b54866b9288e1",
+      "dra/examples/shared_fabric/backend.rs": "a883daddf55aed78b9969e97eef49a3d2b8b72560a9c8ceaf92b444dd8dcfa89",
+      "dra/examples/shared_fabric/node.rs": "a24dcaacd429c4dd9ec2b4fe2811d49c9e00d7ca4c570dd569bc48bb5c82dece",
+      "dra/examples/nats_fabric/Dockerfile": "0427fcfbee8736a543e82d4659b174e1bd5ba2b78cb9b85461ed073979202732"
+    },
+    "archiveSha256": "b7068a31f4553f374b6baa8487d08d2443e7e0ec14ba6666e3d47f5ae90a1c63"
+  },
+  "native": {
+    "container": "1.8.0",
+    "rosetta": false,
+    "realKubelets": true,
+    "profilesRemoved": true,
+    "restored": [
+      "profile configurations and states",
+      "builder state",
+      "image inventory",
+      "current context"
+    ],
+    "barrier": "One API server. Probed admission denial on ResourceClaim status. Removed old claim UIDs after drain. Pinned policy and binding revisions for the retirement Job.",
+    "runs": [
+      {
+        "profile": "dra-fab-71d023087b",
+        "version": "v1.37.0",
+        "a": {
+          "acquisition": {
+            "backendRevision": "786",
+            "device": "slot-0",
+            "epoch": "7460bada-ef91-416d-8f7b-a428629e0bba:1",
+            "readySince": "2027-01-01T10:25:30Z",
+            "uid": "9e681788-662f-4577-8637-9acadc2117cb"
+          },
+          "pods": {
+            "dra-fab-71d023087b-worker-1": "5cd3640e-6578-4b8e-9cbc-a3c4acbf04d5",
+            "dra-fab-71d023087b-worker-2": "475ea8fd-8a5a-4369-8de9-d2f311dff3e6"
+          }
+        },
+        "b": {
+          "acquisition": {
+            "backendRevision": "859",
+            "device": "slot-1",
+            "epoch": "4d01c181-92db-4d51-a9fd-0f57c424ac39:1",
+            "readySince": "2027-01-01T10:25:43Z",
+            "uid": "e74d5368-f622-4b2d-8844-8d6198caa060"
+          },
+          "pods": {
+            "dra-fab-71d023087b-worker-1": "2ce74133-146a-4562-aa8e-59ae7cf297aa",
+            "dra-fab-71d023087b-worker-2": "4af087b4-0119-4ac8-bf74-91c1569e235d"
+          }
+        },
+        "controller": "8f51ca76-8ffd-4adc-9abc-e4bf14c1e4b6",
+        "idleSlots": 2,
+        "image": "sha256:c07bd73c1677c01ec9f9b956e692bb666fc2d9f6f18b85800d2ae65089fa6e25",
+        "mode": "required",
+        "remainingSlices": 0,
+        "replacement": {
+          "acquisition": {
+            "backendRevision": "1038",
+            "device": "slot-1",
+            "epoch": "4d01c181-92db-4d51-a9fd-0f57c424ac39:2",
+            "readySince": "2027-01-01T10:26:38Z",
+            "uid": "1ae0a7b2-748c-4fb5-af88-e56d4c82f0a7"
+          },
+          "pods": {
+            "dra-fab-71d023087b-worker-1": "93b80f61-e3d5-4b16-9ad5-b958feb3b716",
+            "dra-fab-71d023087b-worker-2": "5442ca4d-33dd-477e-8d4b-d1859369d715"
+          }
+        },
+        "slice": "8c548377-d1b5-49a5-ab35-6ef2763f6d4a",
+        "unrelatedClaims": 1
+      },
+      {
+        "profile": "dra-fab-dadebaef9e",
+        "version": "v1.37.0",
+        "a": {
+          "acquisition": {
+            "backendRevision": "882",
+            "device": "slot-0",
+            "epoch": "ef361c6b-5ec9-489a-96e4-ca115407f0a8:1",
+            "readySince": "2027-01-01T10:31:46Z",
+            "uid": "800c8809-00b8-4731-913c-d7b1e4eb4d76"
+          },
+          "pods": {
+            "dra-fab-dadebaef9e-worker-1": "d4d9c5fb-fcd3-4b20-ad1e-f3b66ac0ca85",
+            "dra-fab-dadebaef9e-worker-2": "4abef927-3dde-4ba7-822c-f3f682c07f75"
+          }
+        },
+        "b": {
+          "acquisition": {
+            "backendRevision": "950",
+            "device": "slot-1",
+            "epoch": "23eca8cc-d20d-4517-8f7d-352e4c3320c1:1",
+            "readySince": "2027-01-01T10:31:59Z",
+            "uid": "7d57ff8b-28a9-4d98-b265-e25b38376ebe"
+          },
+          "pods": {
+            "dra-fab-dadebaef9e-worker-1": "7ce92799-e241-4cbc-a82d-c9f9b583dde6",
+            "dra-fab-dadebaef9e-worker-2": "a4ed1b01-e9a8-462c-ab6f-87a45fe729d8"
+          }
+        },
+        "controller": "1cc5660c-ae16-4f2f-a2ab-e1bddc699957",
+        "idleSlots": 2,
+        "image": "sha256:c07bd73c1677c01ec9f9b956e692bb666fc2d9f6f18b85800d2ae65089fa6e25",
+        "mode": "controller-only",
+        "remainingSlices": 0,
+        "replacement": {
+          "acquisition": {
+            "backendRevision": "1125",
+            "device": "slot-1",
+            "epoch": "23eca8cc-d20d-4517-8f7d-352e4c3320c1:2",
+            "readySince": "2027-01-01T10:32:51Z",
+            "uid": "9c4c60cd-46ca-4039-9742-0e4350d9a383"
+          },
+          "pods": {
+            "dra-fab-dadebaef9e-worker-1": "a5484853-7f42-4584-8d6a-b150dc2c5cf3",
+            "dra-fab-dadebaef9e-worker-2": "881965b0-273f-45d6-83ae-4ac3461b94a0"
+          }
+        },
+        "slice": "238511e9-2a8a-42df-8392-9f4b26c60266",
+        "unrelatedClaims": 1
+      }
+    ]
+  },
+  "compatibility": {
+    "version": "v1.38.0",
+    "platform": "darwin/arm64",
+    "test": "tests::apiserver::kubernetes_1_38",
+    "realKubelets": false,
+    "result": "passed"
+  },
+  "ci": {
+    "workspace": "https://github.com/rkubectl/k8s-device-plugin-rs/actions/runs/53125810992",
+    "kubernetes138": "https://github.com/rkubectl/k8s-device-plugin-rs/actions/runs/53125811027"
+  }
+}

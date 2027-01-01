@@ -50,17 +50,13 @@ and physical qualification remain separate.
 
 ### Independent policy work
 
-- **All namespaces.** Plan a separate opt-in scope across controller,
-  worker and retirement operations. Keep existing single and fixed-set
-  defaults, RBAC and drain rules intact. Document cluster-wide read and
-  status privileges, admission, quota and tenant isolation. Preserve full
-  owner identity, epoch checks and occupancy before authorization. Stop new
-  allocations and account for pending work before retirement. Require
-  complete fresh observations before release and again before withdrawal,
-  no allocations anywhere for the driver and pool, confirmed revocation
-  and every slot idle. Unrelated claims may remain. Test late allocations,
-  malformed lists, namespace recreation and equal claim names. A single
-  empty result cannot prove quiescence. Defer dynamic label selection.
+- **All namespaces.** The [opt-in policy](../../dra-fabric/README.md#changing-tenants)
+  keeps the dedicated defaults, permissions and drain rules. The
+  [two-slot fixture](../../dra/examples/shared_fabric/multi/all-namespaces/README.md)
+  demonstrates how the controller, workers and retirement Job use the same
+  policy. An external barrier must cover pending and in-flight demand.
+  Both complete claim checks, confirmed revocation and fresh idle evidence
+  are required before withdrawal. Dynamic namespace selectors remain deferred.
 - **PodGroups.** Keep the default profiles unchanged. Discover the served
   API and required gates. Verify the group UID, generated claim mapping,
   owner and group reservation before considering member Pods. A group
