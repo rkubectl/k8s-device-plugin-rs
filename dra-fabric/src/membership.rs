@@ -5,6 +5,10 @@ use kube::Resource as _;
 
 use super::*;
 
+k8s_openapi::k8s_if_ge_1_37! {
+    pub(crate) mod group;
+}
+
 /// Allowed Pod names and, for managed Pods, the required live controller.
 /// Limits are exclusive upper bounds on zero-based indexes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -98,24 +102,25 @@ impl PodSelection<'_> {
     }
 
     fn controls(self, parent: &metav1::OwnerReference, pod: &corev1::Pod, index: usize) -> bool {
-        let mut controllers = pod
-            .owner_references()
-            .iter()
-            .filter(|r| r.controller == Some(true));
-        let Some(owner) = controllers.next() else {
-            return false;
-        };
-        controllers.next().is_none()
-            && owner.uid == parent.uid
-            && owner.kind == parent.kind
-            && owner.api_version == parent.api_version
-            && owner.name == parent.name
+        controlled_by(pod.owner_references(), parent)
             && (!matches!(self, Self::IndexedJob { .. })
                 || pod
                     .annotations()
                     .get("batch.kubernetes.io/job-completion-index")
                     == Some(&index.to_string()))
     }
+}
+
+fn controlled_by(owners: &[metav1::OwnerReference], parent: &metav1::OwnerReference) -> bool {
+    let mut controllers = owners.iter().filter(|r| r.controller == Some(true));
+    let Some(owner) = controllers.next() else {
+        return false;
+    };
+    controllers.next().is_none()
+        && owner.uid == parent.uid
+        && owner.kind == parent.kind
+        && owner.api_version == parent.api_version
+        && owner.name == parent.name
 }
 
 /// Trusted configuration for the consumers of one named claim.
@@ -135,7 +140,7 @@ pub enum PodClaimPolicy {
     /// Require the fabric to be the Pod's only claim.
     #[default]
     FabricOnly,
-    /// Permit other claims alongside one unambiguous direct fabric reference.
+    /// Permit other claims alongside one unambiguous fabric reference.
     AllowAdditional,
 }
 
@@ -177,8 +182,25 @@ pub enum PodBinding {
 pub struct PodCandidate {
     pub name: String,
     pub binding: PodBinding,
-    /// Local aliases from this Pod, including the direct fabric reference.
+    /// Local aliases from this Pod, including the fabric reference.
     pub claims: BTreeMap<String, PodClaim>,
+}
+
+impl PodCandidate {
+    fn from_pod(pod: &corev1::Pod, claims: BTreeMap<String, PodClaim>) -> Option<Self> {
+        let binding = match pod.spec.as_ref()?.node_name.as_deref() {
+            Some(node) if !node.is_empty() => PodBinding::Bound {
+                node_name: node.into(),
+            },
+            _ if pod.status.as_ref()?.phase.as_deref() == Some("Pending") => PodBinding::Unbound,
+            _ => return None,
+        };
+        Some(Self {
+            name: pod.metadata().name.clone()?,
+            binding,
+            claims,
+        })
+    }
 }
 
 /// Reserved Pods for pre-binding planning, including parent and reservation
@@ -303,12 +325,17 @@ impl MembershipPolicy<'_> {
         pod: &corev1::Pod,
         policy: PodClaimPolicy,
     ) -> Option<BTreeMap<String, PodClaim>> {
+        self.resolve_claims(pod, policy, None)
+    }
+
+    fn resolve_claims(
+        self,
+        pod: &corev1::Pod,
+        policy: PodClaimPolicy,
+        fabric_template: Option<&str>,
+    ) -> Option<BTreeMap<String, PodClaim>> {
         let references = pod.spec.as_ref()?.resource_claims.as_deref()?;
-        if (policy == PodClaimPolicy::FabricOnly && references.len() != 1)
-            || !references
-                .iter()
-                .any(|reference| self.is_fabric_reference(reference))
-        {
+        if policy == PodClaimPolicy::FabricOnly && references.len() != 1 {
             return None;
         }
         // Only template aliases may consume a generated name. Unmatched or
@@ -350,17 +377,20 @@ impl MembershipPolicy<'_> {
                 return None;
             }
         }
-        generated.is_empty().then_some(claims)
+        let fabric = claims.get(self.alias)?;
+        let matches = match fabric {
+            PodClaim::Direct(_) => fabric_template.is_none(),
+            PodClaim::Template { template, .. } => fabric_template == Some(template.as_str()),
+        };
+        (matches && fabric.name() == Some(self.claim) && generated.is_empty()).then_some(claims)
     }
 
-    fn matches_pod(self, pod: &corev1::Pod, name: &str, uid: &str) -> bool {
+    fn eligible(self, pod: &corev1::Pod) -> bool {
         let meta = pod.metadata();
         let Some(spec) = &pod.spec else {
             return false;
         };
-        meta.name.as_deref() == Some(name)
-            && meta.namespace.as_deref() == Some(self.namespace)
-            && meta.uid.as_deref() == Some(uid)
+        meta.namespace.as_deref() == Some(self.namespace)
             && meta.deletion_timestamp.is_none()
             && matches!(
                 pod.status.as_ref().and_then(|s| s.phase.as_deref()),
@@ -440,20 +470,7 @@ impl MembershipPolicy<'_> {
         policy: PodClaimPolicy,
     ) -> io::Result<PodCandidates> {
         self.discover(client, slot, snapshot, |pod| {
-            let binding = match pod.spec.as_ref()?.node_name.as_deref() {
-                Some(node) if !node.is_empty() => PodBinding::Bound {
-                    node_name: node.into(),
-                },
-                _ if pod.status.as_ref()?.phase.as_deref() == Some("Pending") => {
-                    PodBinding::Unbound
-                }
-                _ => return None,
-            };
-            Some(PodCandidate {
-                name: pod.metadata().name.clone()?,
-                binding,
-                claims: self.claims(pod, policy)?,
-            })
+            PodCandidate::from_pod(pod, self.claims(pod, policy)?)
         })
         .await
         .map(PodCandidates)
@@ -502,7 +519,9 @@ impl MembershipPolicy<'_> {
             let Some(pod) = pods.get_opt(name).await.map_err(io::Error::other)? else {
                 continue;
             };
-            if self.matches_pod(&pod, name, &candidate.uid)
+            if pod.metadata().name.as_ref() == Some(name)
+                && pod.metadata().uid.as_ref() == Some(&candidate.uid)
+                && self.eligible(&pod)
                 && parent
                     .as_ref()
                     .is_none_or(|p| self.pods.controls(p, &pod, candidate.index))

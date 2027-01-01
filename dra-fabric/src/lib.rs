@@ -42,6 +42,10 @@ pub use membership::PodCandidates;
 pub use membership::PodClaim;
 pub use membership::PodClaimPolicy;
 pub use membership::PodSelection;
+k8s_openapi::k8s_if_ge_1_37! {
+    pub use membership::group::PodGroupMembership;
+    pub use membership::group::PodGroupPolicy;
+}
 pub use pool::FabricPool;
 pub use pool::access::Admission;
 pub use pool::access::MemberAccess;

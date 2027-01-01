@@ -75,3 +75,4 @@ case "$platform" in
 esac
 
 run_test shared_fabric tests::apiserver::kubernetes_1_38
+run_test shared_fabric tests::apiserver::groups::workload_claims

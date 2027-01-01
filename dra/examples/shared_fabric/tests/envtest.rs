@@ -46,6 +46,10 @@ async fn ready_client(config: &kube::Config) -> Option<kube::Client> {
 }
 
 pub(crate) async fn start(path: &Utf8Path) -> Result<ControlPlane> {
+    start_with(path, &[]).await
+}
+
+pub(crate) async fn start_with(path: &Utf8Path, args: &[&str]) -> Result<ControlPlane> {
     let assets = fs::canonicalize(env::var("KUBEBUILDER_ASSETS")?)?;
     let mut random = [0; 16];
     getrandom::fill(&mut random).map_err(|_| io::Error::other("cannot generate fixture token"))?;
@@ -84,6 +88,7 @@ pub(crate) async fn start(path: &Utf8Path) -> Result<ControlPlane> {
         Command::new(assets.join("kube-apiserver"))
             .current_dir(path)
             .env_clear()
+            .args(args)
             .args([
                 "--bind-address=127.0.0.1",
                 "--advertise-address=127.0.0.1",

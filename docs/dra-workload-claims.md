@@ -77,12 +77,43 @@ binding-condition controls:
 KUBE_CONTEXT=dra-validation-advanced-137 ./dra/hack/e2e-workload.sh
 ```
 
+## Shared fabric membership
+
+For a group-owned fabric claim, use the opt-in
+[PodGroup membership policy](../dra-fabric/README.md#claims-generated-for-a-podgroup).
+A reservation for a group cannot identify its individual scheduled Pods.
+The controller resolves the alias in both the group and each Pod, checks
+the generated claim against the active fabric slot and keeps unscheduled
+candidates separate from bound participants.
+
+The [scheduler test](../dra/examples/shared_fabric/tests/apiserver/groups.rs)
+adapts the template and Basic policy above to two standalone PodGroups.
+Run `sh dra/hack/check-kubernetes-1.38.sh` for the regular control plane
+followed by a fresh gated one with 1.37 Rust bindings. A scheduling gate
+holds back one member until the test confirms it has no access projection.
+The test then releases that gate, drains the group and recreates the same
+name. The other replica must retain its original observation. These tests
+use synthetic Nodes. The kubelet and CDI checks above remain separate.
+
 ## API references
 
 The fixture follows the pinned upstream [v1.37 scheduling API types](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/api/scheduling/v1beta1/types.go)
 and [claim-name and ownership resolution](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/dynamic-resource-allocation/resourceclaim/resourceclaim.go).
-The installed Rust schema targets v1.36, so the v1.37-only consumer objects
-are explicit Kubernetes JSON, checked against live API discovery.
+The shell fixture uses explicit Kubernetes JSON. The fabric policy uses the
+typed 1.37 beta scheduling API and verifies discovery before reading a group.
+Applications selecting the 1.36 schema retain direct Pod discovery.
+
+## Fabric discovery validation — 2027-01-01
+
+For [#13](https://github.com/rkubectl/k8s-device-plugin-rs/issues/13)
+(Bead `gf2o`), both the ordinary and gated Kubernetes 1.38.0 scheduler
+tests passed on native Darwin arm64 with 1.37 bindings. The gated run
+verified distinct generated claims and group reservations, a transition
+from one to two scheduled members, and a new UID and claim after group
+replacement. The old policy rejected the replacement. Direct Pod discovery
+ignored the group reservation. These checks exercised the API server,
+claim controller and scheduler without starting workers or changing host
+profiles.
 
 ## Validation evidence — 2026-10-23
 

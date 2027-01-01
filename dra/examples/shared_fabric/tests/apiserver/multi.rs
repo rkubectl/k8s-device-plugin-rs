@@ -14,7 +14,7 @@ fn selected<'a>(layout: &'a Layout, claim: &resourcev1::ResourceClaim) -> &'a Fa
     slot
 }
 
-async fn active<'a>(
+pub(super) async fn active<'a>(
     client: &'a kube::Client,
     layout: &'a Layout,
     claim: &resourcev1::ResourceClaim,
@@ -41,7 +41,7 @@ async fn assert_unchanged(
     Ok(())
 }
 
-async fn provision(client: &kube::Client, layout: &Layout) -> Result<()> {
+pub(super) async fn provision(client: &kube::Client, layout: &Layout) -> Result<()> {
     // Each pass observes the whole pool before advancing any slot.
     for _ in 0..4 {
         layout.reconcile(client).await?;

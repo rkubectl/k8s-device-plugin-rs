@@ -225,6 +225,35 @@ pub async fn bound_endpoints(
         .await
 }
 
+k8s_openapi::k8s_if_ge_1_37! {
+    use k8s_device_plugin_dra_fabric::PodGroupMembership;
+    use k8s_device_plugin_dra_fabric::PodGroupPolicy;
+
+    /// Opt in for one replica. Pin the UID from the workload controller.
+    /// Compare the full observation before acting on its members.
+    pub async fn replica_workers(
+        client: &kube::Client,
+        slot: &FabricSlot,
+        device: &Device,
+        group: &str,
+        uid: &str,
+    ) -> io::Result<Option<PodGroupMembership<String>>> {
+        let replica = PodGroupPolicy {
+            namespace: "workload",
+            group,
+            uid,
+            alias: "fabric",
+            service_account: "trainer",
+            pods: PodSelection::Named(&["left", "right"]),
+        };
+        replica
+            .observe(client, slot, &device.read(), PodClaimPolicy::FabricOnly, |pod, _| {
+                pod.spec.as_ref()?.node_name.clone()
+            })
+            .await
+    }
+}
+
 /// Use with DraPluginService and the metadata adapter in Required mode only.
 pub fn worker(client: kube::Client, device: Arc<Device>) -> io::Result<impl ClaimPreparer> {
     Ok(Worker {

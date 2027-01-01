@@ -361,6 +361,43 @@ backend owner, epoch and revision. The caller handles authentication and
 confirmed revocation before granting replacements. Membership changes alone
 leave an active allocation intact, even when the last Pod departs.
 
+### Claims generated for a PodGroup
+
+With the 1.37 Rust schema, use `PodGroupPolicy::observe` for a fabric
+generated from a PodGroup's ResourceClaimTemplate. The
+[consumer example](https://github.com/rkubectl/k8s-device-plugin-rs/blob/main/dra-fabric/examples/consumer.rs)
+shows `replica_workers`. Keep the expected group name, UID, namespace,
+claim alias, service account and Pod selection in trusted configuration.
+Each group can use the same template and alias. Kubernetes generates
+a separate claim per group.
+
+Enable `GenericWorkload`, `DRAWorkloadResourceClaims` and the
+`scheduling.k8s.io/v1beta1` API as described in the
+[workload guide](https://github.com/rkubectl/k8s-device-plugin-rs/blob/main/docs/dra-workload-claims.md).
+Allow API discovery, namespaced `get` on PodGroups, ResourceClaims and any
+selected parent, and `list` on Pods. Listing exposes all Pods in that
+namespace. Restrict who may join the group, use its service account,
+set node assignments and change status or ownership. Direct Pod policies
+continue to ignore group reservations and need no extra permissions.
+
+The group's status must resolve the selected template alias to the active
+slot's claim. The claim must have the matching controller, alias annotation
+and a single reservation for the pinned group UID. Missing, deleting or
+replaced groups and inconsistent ownership yield no membership. Discard
+the entire observation on any error, including a partial Pod list.
+
+- `candidates()` includes planning evidence for Pending Pods without a
+  node. Every candidate must reference this group, match the template
+  and alias, and report the same generated claim in its own status.
+- Only bound Pods with a unique true `PodScheduled` condition reach the
+  projection for `members()`. With `PodClaimPolicy::AllowAdditional`,
+  every additional template name must also be resolved before projection.
+  Verify each endpoint allocation separately.
+- Compare the complete observation again before programming access.
+  Fence writes by backend owner, epoch and revision. On group replacement,
+  revoke previous access and obtain the new UID from the workload controller.
+  Never follow a replacement by name alone.
+
 ### Planning local endpoints before binding
 
 Use [`MembershipPolicy::observe_candidates`] when a controller must program

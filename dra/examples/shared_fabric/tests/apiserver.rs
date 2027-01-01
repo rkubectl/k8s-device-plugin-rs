@@ -20,6 +20,9 @@ use envtest::private_dir;
 mod envtest;
 
 mod endpoints;
+k8s_openapi::k8s_if_ge_1_37! {
+    mod groups;
+}
 mod multi;
 mod restart;
 
@@ -54,22 +57,48 @@ impl Server {
 #[tokio::test]
 #[ignore = "requires pinned control plane binaries and the 1.37 schema, run dra/hack/check-kubernetes-1.38.sh"]
 async fn kubernetes_1_38() -> Result<()> {
+    run_plane(false, exercise).await
+}
+
+async fn run_plane(
+    workload_claims: bool,
+    run: impl AsyncFnOnce(&kube::Client, &Utf8Path) -> Result<()>,
+) -> Result<()> {
     let assets = fs::canonicalize(env::var("KUBEBUILDER_ASSETS")?)?;
     let dir = private_dir()?;
     let path = dir.path();
     // Cargo can replace the example at the same path when another schema
     // builds. Run all controller passes from this invocation's private copy.
     fs::copy(env::current_exe()?, path.join(restart::EXECUTABLE))?;
-    let plane = envtest::start(path).await?;
-    let mut controller = Server::component(
-        &assets,
-        path,
-        "kube-controller-manager",
-        &["--controllers=resourceclaim-controller"],
-    )?;
-    let mut scheduler = Server::component(&assets, path, "kube-scheduler", &[])?;
+    let (plane, controllers, gates) = if workload_claims {
+        let gates = "--feature-gates=GenericWorkload=true,DRAWorkloadResourceClaims=true";
+        let plane = envtest::start_with(
+            path,
+            &[gates, "--runtime-config=scheduling.k8s.io/v1beta1=true"],
+        )
+        .await?;
+        (
+            plane,
+            "--controllers=resourceclaim-controller,podgroup-protection-controller",
+            vec![gates],
+        )
+    } else {
+        (
+            envtest::start(path).await?,
+            "--controllers=resourceclaim-controller",
+            vec![],
+        )
+    };
+    let mut controller_args = vec![controllers];
+    controller_args.extend_from_slice(&gates);
+    let mut controller =
+        Server::component(&assets, path, "kube-controller-manager", &controller_args)?;
+    let mut scheduler = Server::component(&assets, path, "kube-scheduler", &gates)?;
     tokio::select! {
-        result = time::timeout(Duration::from_secs(240), exercise(&plane.client, path)) => result?,
+        result = time::timeout(Duration::from_secs(240), async {
+            setup(&plane.client).await?;
+            Box::pin(run(&plane.client, path)).await
+        }) => result?,
         result = async {
             loop {
                 time::sleep(Duration::from_millis(250)).await;
@@ -80,7 +109,7 @@ async fn kubernetes_1_38() -> Result<()> {
     }
 }
 
-async fn exercise(client: &kube::Client, dir: &Utf8Path) -> Result<()> {
+async fn setup(client: &kube::Client) -> Result<()> {
     for name in [backend::SYSTEM, NAMESPACE] {
         let mut namespace = corev1::Namespace::default();
         namespace.metadata_mut().name = Some(name.into());
@@ -153,7 +182,10 @@ async fn exercise(client: &kube::Client, dir: &Utf8Path) -> Result<()> {
             .create(&default(), &map)
             .await?;
     }
+    Ok(())
+}
 
+async fn exercise(client: &kube::Client, dir: &Utf8Path) -> Result<()> {
     for mode in [NodeOperations::Required, NodeOperations::SkipAll] {
         lifecycle(client, mode, dir).await?;
         Box::pin(multi::exercise(client, mode)).await?;
@@ -179,8 +211,12 @@ async fn submit(
     claim: &str,
     name: &str,
 ) -> Result<resourcev1::ResourceClaimConsumerReference> {
+    create_pod(client, participant(claim, name)).await
+}
+
+fn participant(claim: &str, name: &str) -> corev1::Pod {
     let labels = BTreeMap::from([("fabric.example.com/claim".into(), claim.into())]);
-    let pod = corev1::Pod {
+    corev1::Pod {
         metadata: metav1::ObjectMeta {
             name: Some(name.into()),
             labels: Some(labels.clone()),
@@ -225,7 +261,13 @@ async fn submit(
             ..default()
         }),
         ..default()
-    };
+    }
+}
+
+async fn create_pod(
+    client: &kube::Client,
+    pod: corev1::Pod,
+) -> Result<resourcev1::ResourceClaimConsumerReference> {
     let created = client.pods(NAMESPACE).create(&default(), &pod).await?;
     Ok(resourcev1::ResourceClaimConsumerReference {
         api_group: None,
